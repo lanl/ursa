@@ -1,3 +1,4 @@
+import asyncio
 import os
 import platform
 import subprocess
@@ -21,7 +22,7 @@ from ursa.sandbox import (
 )
 from ursa.util.events import ToolEvents
 from ursa.util.rendering import event_artifact
-from ursa.util.structured_output import invoke_structured
+from ursa.util.structured_output import ainvoke_structured
 from ursa.util.types import (
     AsciiValidationError,
     ascii_validation_message,
@@ -34,7 +35,7 @@ class SafetyAssessment(BaseModel):
     reason: str = Field(description="Brief reason for the safety decision.")
 
 
-def assess_command_safety(
+async def assess_command_safety(
     query: str, runtime: ToolRuntime[AgentContext]
 ) -> SafetyAssessment:
     """Apply URSA's configured command safety policy to *query*."""
@@ -56,7 +57,7 @@ def assess_command_safety(
         return SafetyAssessment(
             is_safe=True, reason=f"User set safety level to {prompt_level}"
         )
-    return invoke_structured(
+    return await ainvoke_structured(
         runtime.context.llm,
         SafetyAssessment,
         get_safety_prompt(
@@ -75,7 +76,7 @@ def assess_command_safety(
 
 
 @tool
-def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
+async def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     """Execute a shell command in the workspace and return its combined output.
 
     Runs the specified command using subprocess.run in the given workspace
@@ -109,7 +110,7 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     prompt_level = os.getenv("URSA_SAFETY_LEVEL", "default")
     workspace_dir = Path(runtime.context.workspace)
     events = ToolEvents.from_runtime("run_command", runtime)
-    safety_result = assess_command_safety(query, runtime)
+    safety_result = await assess_command_safety(query, runtime)
 
     if not safety_result.is_safe:
         tool_response = f"[UNSAFE] That command `{query}` was deemed unsafe and cannot be run.\nFor reason: {safety_result.reason}"
@@ -177,13 +178,13 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
                         + _disable_sbx_suggestion
                     )
 
-            if not sbx.is_working():
+            if not await asyncio.to_thread(sbx.is_working):
                 raise SandboxError(
                     f"Could not start sandbox: {sbx.backend}. "
                     + _disable_sbx_suggestion
                 )
 
-            result = sbx.execute(query)
+            result = await asyncio.to_thread(sbx.execute, query)
             stdout, stderr = result.stdout, result.stderr
             stdout = stdout.encode("utf-8", errors="ignore").decode("utf-8")
             stderr = stderr.encode("utf-8", errors="ignore").decode("utf-8")

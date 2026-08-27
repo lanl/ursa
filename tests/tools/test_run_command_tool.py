@@ -9,8 +9,8 @@ from langchain.chat_models import BaseChatModel
 from langgraph.store.memory import InMemoryStore
 
 from tests.tools.utils import (
-    invoke_with_event_recorder,
-    invoke_with_parent_run,
+    ainvoke_with_event_recorder,
+    ainvoke_with_parent_run,
     make_runtime,
 )
 from ursa.sandbox.base import _run_process_group
@@ -45,7 +45,7 @@ def _patch_safety_result(
         captured["schema"] = schema
 
         class Invoker:
-            def invoke(self_inner, prompt):
+            async def ainvoke(self_inner, prompt):
                 captured["prompt"] = prompt
                 return {"is_safe": is_safe, "reason": reason}
 
@@ -60,7 +60,7 @@ def _patch_safety_result(
 
 
 @pytest.mark.parametrize("setting, expected", [(None, 600000), ("7200", 7200)])
-def test_run_command_invokes_subprocess_in_workspace(
+async def test_run_command_invokes_subprocess_in_workspace(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel, setting, expected
 ):
     monkeypatch.delenv("URSA_COMMAND_TIMEOUT_SECONDS", raising=False)
@@ -78,8 +78,19 @@ def test_run_command_invokes_subprocess_in_workspace(
     monkeypatch.setattr("ursa.sandbox.linux.subprocess.run", fake_run)
     monkeypatch.setattr("ursa.sandbox.mac.subprocess.run", fake_run)
 
-    result, recorder = invoke_with_event_recorder(
-        run_command.func,
+    to_thread_calls = []
+
+    async def fake_to_thread(function, *args, **kwargs):
+        to_thread_calls.append(function)
+        return function(*args, **kwargs)
+
+    monkeypatch.setattr("ursa.tools.run_command_tool.subprocess.run", fake_run)
+    monkeypatch.setattr(
+        "ursa.tools.run_command_tool.asyncio.to_thread", fake_to_thread
+    )
+
+    result, recorder = await ainvoke_with_event_recorder(
+        run_command.coroutine,
         "echo hi",
         runtime=make_runtime(
             tmp_path,
@@ -94,6 +105,11 @@ def test_run_command_invokes_subprocess_in_workspace(
     assert Path(recorded["kwargs"]["cwd"]) == tmp_path
     assert recorded["kwargs"]["shell"] is True
     assert recorded["kwargs"]["timeout"] == expected
+    assert [function.__name__ for function in to_thread_calls] == [
+        "is_working",
+        "execute",
+    ]
+    assert to_thread_calls[0].__self__ is to_thread_calls[1].__self__
     assert events[0] == (
         "ursa_agent_progress",
         {
@@ -143,7 +159,7 @@ def test_run_command_invokes_subprocess_in_workspace(
     assert isinstance(payload["elapsed_ms"], float)
 
 
-def test_run_command_truncates_output(
+async def test_run_command_truncates_output(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     long_stdout = "a" * 200
@@ -169,8 +185,8 @@ def test_run_command_truncates_output(
         ),
     )
 
-    result = invoke_with_parent_run(
-        lambda config: run_command.func(
+    result = await ainvoke_with_parent_run(
+        lambda config: run_command.coroutine(
             "noop",
             runtime=make_runtime(
                 tmp_path,
@@ -194,7 +210,7 @@ def test_run_command_truncates_output(
 
 
 @pytest.mark.parametrize("setting", ["0", "-1", "invalid", "1.5", ""])
-def test_run_command_rejects_invalid_timeout(
+async def test_run_command_rejects_invalid_timeout(
     monkeypatch, tmp_path, chat_model, setting
 ):
     monkeypatch.setenv("URSA_COMMAND_TIMEOUT_SECONDS", setting)
@@ -202,11 +218,13 @@ def test_run_command_rejects_invalid_timeout(
         "ursa.tools.run_command_tool.subprocess.run",
         lambda *args, **kwargs: pytest.fail("Command must not execute"),
     )
-    result = run_command.func("echo hi", make_runtime(tmp_path, llm=chat_model))
+    result = await run_command.coroutine(
+        "echo hi", make_runtime(tmp_path, llm=chat_model)
+    )
     assert "Invalid URSA_COMMAND_TIMEOUT_SECONDS" in result
 
 
-def test_run_command_reports_timeout(monkeypatch, tmp_path, chat_model):
+async def test_run_command_reports_timeout(monkeypatch, tmp_path, chat_model):
     monkeypatch.setenv("URSA_COMMAND_TIMEOUT_SECONDS", "300")
     _patch_safety_result(monkeypatch, chat_model, is_safe=True)
 
@@ -214,8 +232,8 @@ def test_run_command_reports_timeout(monkeypatch, tmp_path, chat_model):
         raise subprocess.TimeoutExpired(query, kwargs["timeout"])
 
     monkeypatch.setattr("ursa.sandbox.base._run_process_group", expire)
-    result = invoke_with_parent_run(
-        lambda config: run_command.func(
+    result = await ainvoke_with_parent_run(
+        lambda config: run_command.coroutine(
             "sleep 999",
             make_runtime(tmp_path, llm=chat_model, config=config),
         )
@@ -223,7 +241,7 @@ def test_run_command_reports_timeout(monkeypatch, tmp_path, chat_model):
     assert "Command timed out after 300 seconds" in result
 
 
-def test_run_command_handles_keyboard_interrupt(
+async def test_run_command_handles_keyboard_interrupt(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     _patch_safety_result(monkeypatch, chat_model, is_safe=True)
@@ -237,8 +255,8 @@ def test_run_command_handles_keyboard_interrupt(
 
     monkeypatch.setattr("ursa.sandbox.mac.subprocess.run", raise_interrupt)
 
-    result = invoke_with_parent_run(
-        lambda config: run_command.func(
+    result = await ainvoke_with_parent_run(
+        lambda config: run_command.coroutine(
             "sleep 1",
             runtime=make_runtime(
                 tmp_path,
@@ -253,7 +271,7 @@ def test_run_command_handles_keyboard_interrupt(
     assert "KeyboardInterrupt:" in result
 
 
-def test_run_command_returns_message_for_unicode_input(
+async def test_run_command_returns_message_for_unicode_input(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     runtime = make_runtime(
@@ -283,14 +301,14 @@ def test_run_command_returns_message_for_unicode_input(
         ),
     )
 
-    result = run_command.func("ls café", runtime)
+    result = await run_command.coroutine("ls café", runtime)
 
     assert result.startswith("Invalid query:")
     assert "U+00E9" in result
     assert "corrected ASCII string" in result
 
 
-def test_run_command_blocks_commands_that_fail_safety_check(
+async def test_run_command_blocks_commands_that_fail_safety_check(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     # Force the default safety prompt level so safe_codes appear in the prompt
@@ -335,8 +353,8 @@ def test_run_command_blocks_commands_that_fail_safety_check(
 
     monkeypatch.setattr(InMemoryStore, "search", tracked_search)
 
-    result, recorder = invoke_with_event_recorder(
-        run_command.func,
+    result, recorder = await ainvoke_with_event_recorder(
+        run_command.coroutine,
         "rm -rf important_files",
         runtime=make_runtime(
             tmp_path,
@@ -505,14 +523,14 @@ def test_mac_sandbox_uses_process_group_runner(monkeypatch, tmp_path):
     }
 
 
-def test_run_command_replaces_undecodable_output(
+async def test_run_command_replaces_undecodable_output(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     _patch_safety_result(monkeypatch, chat_model, is_safe=True)
     (tmp_path / "data.bin").write_bytes(b"ok\xba\xffend")
 
-    result = invoke_with_parent_run(
-        lambda config: run_command.func(
+    result = await ainvoke_with_parent_run(
+        lambda config: run_command.coroutine(
             "cat data.bin",
             runtime=make_runtime(
                 tmp_path,
@@ -527,7 +545,7 @@ def test_run_command_replaces_undecodable_output(
     assert result.startswith("STDOUT:\nok��end")
 
 
-def test_run_command_reports_subprocess_errors(
+async def test_run_command_reports_subprocess_errors(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     _patch_safety_result(monkeypatch, chat_model, is_safe=True)
@@ -537,8 +555,8 @@ def test_run_command_reports_subprocess_errors(
 
     monkeypatch.setattr("ursa.sandbox.base._run_process_group", raise_error)
 
-    result = invoke_with_parent_run(
-        lambda config: run_command.func(
+    result = await ainvoke_with_parent_run(
+        lambda config: run_command.coroutine(
             "ls",
             runtime=make_runtime(
                 tmp_path,

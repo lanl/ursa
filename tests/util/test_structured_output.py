@@ -4,6 +4,7 @@ from pydantic import BaseModel, Field
 from ursa.util.structured_output import (
     StructuredOutputResult,
     _preferred_methods,
+    ainvoke_structured,
     invoke_structured,
 )
 
@@ -24,12 +25,20 @@ class FakeStructuredLLM:
             raise response
         return response
 
+    async def ainvoke(self, input, **kwargs):
+        self.parent.async_invocations.append((input, kwargs))
+        response = self.parent.responses.pop(0)
+        if isinstance(response, Exception):
+            raise response
+        return response
+
 
 class FakeLLM(Runnable):
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
         self.invocations = []
+        self.async_invocations = []
 
     def invoke(self, input, config=None, **kwargs):
         raise NotImplementedError
@@ -37,6 +46,17 @@ class FakeLLM(Runnable):
     def with_structured_output(self, schema, **kwargs):
         self.calls.append((schema, kwargs))
         return FakeStructuredLLM(self)
+
+
+async def test_ainvoke_structured_uses_async_model_interface_only():
+    llm = FakeLLM([{"ok": True, "reason": "async worked"}])
+
+    result = await ainvoke_structured(llm, ExampleSchema, "prompt")
+
+    assert isinstance(result, ExampleSchema)
+    assert result.reason == "async worked"
+    assert llm.invocations == []
+    assert llm.async_invocations == [("prompt", {})]
 
 
 def test_invoke_structured_retries_function_calling_after_none():
@@ -222,3 +242,58 @@ def test_anthropic_models_keep_the_default_for_schemas_with_unions():
 
     assert result.ok is True
     assert llm.calls == [(OptionalFieldSchema, {})]
+
+
+async def test_async_anthropic_models_try_native_then_default():
+    llm = FakeAnthropicLLM([
+        ValueError("native output unavailable"),
+        {"ok": True, "reason": "default worked"},
+    ])
+    config = {"tags": ["test"]}
+
+    result = await ainvoke_structured(
+        llm, ExampleSchema, "prompt", config=config
+    )
+
+    assert result.reason == "default worked"
+    assert [kwargs for _, kwargs in llm.calls] == [
+        {"method": "json_schema"},
+        {},
+    ]
+    assert llm.async_invocations == [("prompt", {"config": config})] * 2
+    assert llm.invocations == []
+
+
+async def test_async_anthropic_explicit_methods_are_not_changed():
+    llm = FakeAnthropicLLM([{"ok": True, "reason": "explicit"}])
+
+    await ainvoke_structured(
+        llm, ExampleSchema, "prompt", methods=("function_calling",)
+    )
+
+    assert llm.calls == [(ExampleSchema, {"method": "function_calling"})]
+
+
+async def test_async_anthropic_skips_native_for_schemas_with_unions():
+    llm = FakeAnthropicLLM([{"ok": True}])
+
+    result = await ainvoke_structured(llm, OptionalFieldSchema, "prompt")
+
+    assert result.ok is True
+    assert llm.calls == [(OptionalFieldSchema, {})]
+
+
+async def test_async_structured_supports_adapters_without_config():
+    class LegacyStructuredLLM:
+        async def ainvoke(self, input):
+            return {"ok": True, "reason": "legacy adapter"}
+
+    class LegacyLLM:
+        def with_structured_output(self, schema, **kwargs):
+            return LegacyStructuredLLM()
+
+    result = await ainvoke_structured(
+        LegacyLLM(), ExampleSchema, "prompt", config={"tags": ["test"]}
+    )
+
+    assert result.reason == "legacy adapter"
