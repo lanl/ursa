@@ -27,6 +27,7 @@ _LAZY_TOOLS = {
     "term_send_text": ".term_tool",
     "term_size": ".term_tool",
     "term_wait_for": ".term_tool",
+    "term_wait_screen": ".term_tool",
     "list_workspace_files": ".workspace_tools",
     "edit_code": ".write_code_tool",
     "write_code": ".write_code_tool",
