@@ -22,6 +22,7 @@ _LAZY_TOOLS = {
     "term_is_alive": ".term_tool",
     "term_mouse_down": ".term_tool",
     "term_mouse_up": ".term_tool",
+    "term_paste_text": ".term_tool",
     "term_read": ".term_tool",
     "term_resize": ".term_tool",
     "term_screenshot": ".term_tool",
