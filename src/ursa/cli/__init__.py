@@ -254,7 +254,8 @@ def main(args=None):
             return
         case "history":
             cmd_config = cfg.get(subcommand, None)
-            history(cmd_config.name, cmd_config.group)
+            history(cmd_config.name, cmd_config.group, cmd_config.mode)
+            return
 
         case "copy-agent":
             cmd_config = cfg.get(subcommand, None)

@@ -6,6 +6,7 @@ import tarfile
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from jsonargparse import ArgumentParser
 
@@ -180,6 +181,9 @@ def add_agent_management_subcommands(subparsers) -> None:
     history_parser.add_argument("--name", type=str, help="Name of the agent")
     history_parser.add_argument(
         "--group", default="default", type=str, help="Name of the group"
+    )
+    history_parser.add_argument(
+        "--mode", default="json", type=Literal["json"], help="Mode"
     )
     subparsers.add_subcommand(
         "history",
@@ -514,7 +518,11 @@ def import_agent(
     print(f"Destination: {dst}")  # noqa: T201
 
 
-def history(agent_name: str, group_name: str = "default"):
+def history(
+    agent_name: str,
+    group_name: str = "default",
+    mode: Literal["json"] = "json",
+):
     group_name = validate_group_name(group_name)
     agents_dir = _group_agents_dir(group_name)
     sqlite_path = agents_dir / agent_name / "db" / "checkpointer.db"
@@ -523,18 +531,27 @@ def history(agent_name: str, group_name: str = "default"):
             f"Does not exist: {sqlite_path}. Cannot extract chat history."
         )
 
+    import json
     import sqlite3
 
     from langgraph.checkpoint.sqlite import SqliteSaver
 
-    sqlite_path = Path("checkpointer.db")
     conn = sqlite3.connect(sqlite_path, check_same_thread=False)
     checkpointer = SqliteSaver(conn)
-    print("History:")  # noqa: T201
+    jsonl = []
     for record in reversed(list(checkpointer.list(None))):
         if record.pending_writes:
             for pw in record.pending_writes:
                 if pw[1] == "messages":
                     for msg in pw[-1]:
-                        msg.pretty_print()
+                        match mode:
+                            case "text":
+                                NotImplementedError()
+                            case "json":
+                                jsonl.append(msg.dict())
                         print()  # noqa: T201
+
+    if mode == "json":
+        from rich import print_json  # noqa
+
+        print_json(json.dumps(jsonl))
