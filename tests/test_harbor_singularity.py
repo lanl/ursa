@@ -585,7 +585,7 @@ async def test_build_attempt_logs_are_retained_only_after_all_builders_fail(
 
     attempts = 0
 
-    async def build(*args: object) -> None:
+    async def build(*args: object, build_env=None) -> None:
         nonlocal attempts
         attempts += 1
         build_log_path = args[-1]
@@ -692,6 +692,93 @@ async def test_selected_builder_failure_does_not_try_other_builders(
     assert build.call_args.args[0] == "/bin/podman"
 
 
+def test_proxied_builder_selection_excludes_docker(tmp_path, monkeypatch):
+    environment = _environment(
+        tmp_path, upstream_proxy="socks5h://localhost:1080"
+    )
+    monkeypatch.delenv("URSA_HARBOR_BUILDER", raising=False)
+    monkeypatch.setattr(
+        harbor_singularity.shutil, "which", lambda name: f"/bin/{name}"
+    )
+    assert environment._builders() == ["/bin/buildah", "/bin/podman"]
+    monkeypatch.setenv("URSA_HARBOR_BUILDER", "docker")
+    with pytest.raises(ValueError, match="Docker daemon"):
+        environment._builders()
+
+
+@pytest.mark.parametrize("operation", ["buildah", "podman", "pull"])
+@pytest.mark.parametrize("outcome", ["success", "failure", "cancelled"])
+async def test_build_and_pull_proxy_lifecycle(
+    tmp_path, monkeypatch, operation, outcome
+):
+    environment = _environment(
+        tmp_path,
+        network_mode=NetworkMode.NO_NETWORK,
+        separate_verifier=True,
+        upstream_proxy="socks5h://user:secret@localhost:1080",
+    )
+    environment._image_cache_dir = tmp_path / "images"
+    monkeypatch.setenv("URSA_HARBOR_BUILDER", operation)
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setattr(
+        harbor_singularity.shutil, "which", lambda name: f"/bin/{name}"
+    )
+    monkeypatch.setattr(
+        environment,
+        "_is_valid_sif",
+        AsyncMock(side_effect=lambda path: path.is_file()),
+    )
+    commands, endpoint = [], None
+
+    async def run(*command, env=None, **kwargs):
+        nonlocal endpoint
+        assert env["NO_PROXY"] == env["no_proxy"] == ""
+        assert "URSA_HARBOR_UPSTREAM_PROXY" not in env
+        assert "secret" not in env["HTTPS_PROXY"]
+        endpoint = harbor_singularity.network_proxy.destination(
+            "http://" + env["HTTP_PROXY"].split("@", 1)[1]
+        )
+        _reader, writer = await asyncio.open_connection(*endpoint)
+        writer.close()
+        await writer.wait_closed()
+        commands.append(command)
+        if "--tag" in command:
+            assert (
+                "--network=host" in command and "--http-proxy=true" in command
+            )
+        if command[0] == "/bin/podman":
+            assert command[1] == "--remote=false"
+        if "--tag" in command or command[1] == "pull":
+            if outcome == "failure":
+                raise RuntimeError("build failed")
+            if outcome == "cancelled":
+                raise asyncio.CancelledError
+        if command[0] == environment._runtime_path:
+            target = command[-2] if operation == "pull" else command[2]
+            Path(target).write_bytes(b"sif")
+
+    monkeypatch.setattr(environment, "_run", run)
+    build = (
+        environment._pull_image_sif("ubuntu:24.04", False)
+        if operation == "pull"
+        else environment._build_dockerfile_sif(False)
+    )
+    if outcome == "success":
+        assert (await build).read_bytes() == b"sif"
+        if operation != "pull":
+            assert any("push" in cmd or "save" in cmd for cmd in commands)
+    else:
+        error = RuntimeError if outcome == "failure" else asyncio.CancelledError
+        with pytest.raises(error):
+            await build
+    if operation != "pull":
+        assert any("rmi" in cmd or "rm" in cmd for cmd in commands)
+    assert not list(environment._image_cache_dir.glob("*.tmp.sif"))
+    assert os.environ["NO_PROXY"] == "*"
+    with pytest.raises(OSError):
+        await asyncio.open_connection(*endpoint)
+
+
 async def test_image_pull_cache_reuses_valid_images_and_refreshes_on_request(
     tmp_path, monkeypatch
 ):
@@ -699,7 +786,7 @@ async def test_image_pull_cache_reuses_valid_images_and_refreshes_on_request(
     environment._image_cache_dir = tmp_path / "cache"
     pulls = []
 
-    async def run(*command):
+    async def run(*command, env=None):
         if command[1] == "sif":
             if Path(command[-1]).read_bytes() != b"valid sif":
                 raise RuntimeError("invalid SIF")
@@ -737,7 +824,7 @@ async def test_failed_image_refresh_preserves_cache(
     environment._image_cache_dir = tmp_path / "cache"
     refreshing = False
 
-    async def run(*command):
+    async def run(*command, env=None):
         if command[1] == "sif":
             if Path(command[-1]).read_bytes() != b"valid sif":
                 raise RuntimeError("invalid SIF")

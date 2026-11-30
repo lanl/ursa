@@ -241,8 +241,9 @@ def test_native_config_keyring_uses_inference_provider(
     ["implicit", "project", "wheel", "sdist", "version", "git", "url"],
 )
 @pytest.mark.asyncio
+@pytest.mark.parametrize("proxied", [False, True])
 async def test_install_preserves_requirement_and_uploads_local_sources(
-    tmp_path, monkeypatch, source_kind
+    tmp_path, monkeypatch, source_kind, proxied
 ):
     config = _native_config_file(tmp_path / "ursa.yaml")
     checkout = tmp_path / "checkout with spaces"
@@ -274,8 +275,12 @@ async def test_install_preserves_requirement_and_uploads_local_sources(
     )
     built: list[Path] = []
 
-    def build(source: Path, destination: Path) -> Path:
+    def build(source: Path, destination: Path, env=None) -> Path:
         assert source == checkout
+        assert bool(env) == proxied
+        if env:
+            assert env["HTTPS_PROXY"].startswith("http://ursa:")
+            assert "URSA_HARBOR_UPSTREAM_PROXY" not in env
         wheel = destination / "ursa_ai-1.0.0-py3-none-any.whl"
         wheel.write_bytes(b"wheel")
         built.append(wheel)
@@ -296,6 +301,9 @@ async def test_install_preserves_requirement_and_uploads_local_sources(
             self.directories.append(destination)
 
     environment = Environment()
+    environment._upstream_proxy = (
+        "socks5h://user:secret@localhost:1080" if proxied else None
+    )
     monkeypatch.setattr(
         agent, "_materialize_native_config", lambda **_kwargs: ({}, {})
     )
@@ -309,11 +317,15 @@ async def test_install_preserves_requirement_and_uploads_local_sources(
     monkeypatch.setattr(agent, "exec_as_root", root)
     monkeypatch.setattr(agent, "_upload_native_config", AsyncMock())
     monkeypatch.setattr(agent, "_build_wheel", build)
-    monkeypatch.setattr(
-        agent,
-        "_stage_uv_binary",
-        lambda _machine, destination: destination.write_bytes(b"uv"),
-    )
+
+    def stage_uv(_machine, destination, env=None):
+        assert bool(env) == proxied
+        if env:
+            assert env["HTTPS_PROXY"].startswith("http://ursa:")
+            assert "secret" not in env["HTTPS_PROXY"]
+        destination.write_bytes(b"uv")
+
+    monkeypatch.setattr(agent, "_stage_uv_binary", stage_uv)
 
     await agent.install(environment)
 

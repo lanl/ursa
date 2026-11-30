@@ -1433,13 +1433,19 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
         build_args: tuple[str, ...],
         target: str | None,
         build_log_path: Path,
+        *,
+        build_env: dict[str, str] | None = None,
     ) -> None:
+        run = partial(self._run, env=build_env)
         builder_name = Path(builder).name
+        builder_command = [builder]
+        if builder_name == "podman" and build_env:
+            builder_command.append("--remote=false")
         tag = f"ursa-harbor-{output.stem}-{builder_name}-{secrets.token_hex(8)}"
         remove_command = (
-            (builder, "rmi", "--force", tag)
+            (*builder_command, "rmi", "--force", tag)
             if builder_name == "buildah"
-            else (builder, "image", "rm", "--force", tag)
+            else (*builder_command, "image", "rm", "--force", tag)
         )
         builder_options = [
             option
@@ -1450,10 +1456,11 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
             builder_options.extend(["--target", target])
         temporary.unlink(missing_ok=True)
         try:
-            await self._run(
-                builder,
+            await run(
+                *builder_command,
                 "build",
                 *(["--pull"] if force_build else []),
+                *(["--network=host", "--http-proxy=true"] if build_env else []),
                 *builder_options,
                 "--tag",
                 tag,
@@ -1466,24 +1473,15 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
                 prefix="ursa-harbor-oci-"
             ) as temp_dir:
                 archive = Path(temp_dir) / "image.tar"
-                if builder_name == "buildah":
-                    await self._run(
-                        builder,
-                        "push",
-                        tag,
-                        f"docker-archive:{archive}",
-                        failure_log_path=build_log_path,
-                    )
-                else:
-                    await self._run(
-                        builder,
-                        "save",
-                        "-o",
-                        str(archive),
-                        tag,
-                        failure_log_path=build_log_path,
-                    )
-                await self._run(
+                export = (
+                    ["push", tag, f"docker-archive:{archive}"]
+                    if builder_name == "buildah"
+                    else ["save", "-o", str(archive), tag]
+                )
+                await run(
+                    *builder_command, *export, failure_log_path=build_log_path
+                )
+                await run(
                     self._instance_runtime(),
                     "build",
                     str(temporary),
@@ -1493,7 +1491,7 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
                 temporary.replace(output)
         finally:
             try:
-                await self._run(*remove_command)
+                await run(*remove_command)
             except RuntimeError as exc:
                 self.logger.warning(
                     "Failed to remove build image %s: %s", tag, exc
@@ -1509,6 +1507,13 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
                 "URSA_HARBOR_BUILDER must be buildah, podman, docker, "
                 "or a path to one of those executables"
             )
+        if self._upstream_proxy:
+            if selected and Path(selected).name == "docker":
+                raise ValueError(
+                    "Docker daemon image pulls cannot use URSA's build proxy; "
+                    "set URSA_HARBOR_BUILDER=buildah or podman (local)"
+                )
+            names = ("buildah", "podman")
         builders = [
             path
             for name in ((selected,) if selected else names)
@@ -1547,23 +1552,27 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
             build_log_path = output.with_suffix(".build.log")
             build_log_path.unlink(missing_ok=True)
             failures = []
-            for builder in builders:
-                try:
-                    await self._build_with(
-                        builder,
-                        output,
-                        temporary,
-                        force_build,
-                        dockerfile_path,
-                        context_dir,
-                        build_args,
-                        target,
-                        build_log_path,
-                    )
-                    build_log_path.unlink(missing_ok=True)
-                    return output
-                except RuntimeError as exc:
-                    failures.append(str(exc))
+            async with network_proxy.build_environment(
+                self._upstream_proxy
+            ) as build_env:
+                for builder in builders:
+                    try:
+                        await self._build_with(
+                            builder,
+                            output,
+                            temporary,
+                            force_build,
+                            dockerfile_path,
+                            context_dir,
+                            build_args,
+                            target,
+                            build_log_path,
+                            build_env=build_env,
+                        )
+                        build_log_path.unlink(missing_ok=True)
+                        return output
+                    except RuntimeError as exc:
+                        failures.append(str(exc))
             log_note = (
                 f" Build log: {build_log_path.absolute()}"
                 if build_log_path.is_file()
@@ -1607,13 +1616,17 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
             temporary = output.with_suffix(".tmp.sif")
             temporary.unlink(missing_ok=True)
             try:
-                await self._run(
-                    self._instance_runtime(),
-                    "pull",
-                    *(["--disable-cache"] if force_build else []),
-                    str(temporary),
-                    image,
-                )
+                async with network_proxy.build_environment(
+                    self._upstream_proxy
+                ) as build_env:
+                    await self._run(
+                        self._instance_runtime(),
+                        "pull",
+                        *(["--disable-cache"] if force_build else []),
+                        str(temporary),
+                        image,
+                        env=build_env,
+                    )
                 if not await self._is_valid_sif(temporary):
                     raise RuntimeError(
                         f"Pulled image is not a valid SIF: {image}"

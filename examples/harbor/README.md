@@ -340,8 +340,29 @@ phases check each destination before connecting. Both run in an isolated network
 namespace, so clients must use the HTTP proxy or a dedicated model forward;
 arbitrary direct TCP/UDP access is unavailable. A `no-network` phase stays offline
 unless Harbor adds an LLM exception. Public phases without SOCKS retain direct
-network access. Image pulls and builds are unaffected. Compose sidecars are not
-supported with SOCKS configured.
+network access. Compose sidecars are not supported with SOCKS configured.
+
+The same SOCKS setting covers all HTTP/HTTPS prebuild stages: task and verifier
+image pulls, Dockerfile builds, agent installation, and URSA's host-side `uv`
+download and wheel build. For example:
+
+```bash
+export URSA_HARBOR_BUILDER=buildah
+export URSA_HARBOR_UPSTREAM_PROXY=socks5h://127.0.0.1:1080
+uv run python -m ursa.integrations.harbor prebuild ./tasks --agent ursa
+```
+
+Builds use a temporary authenticated HTTP proxy bound to host loopback. Buildah
+and Podman `RUN` steps use host networking to reach it; Podman is forced into
+local mode. Proxy environment variables are passed only to build subprocesses,
+with `NO_PROXY` cleared, and the listener is removed on completion or failure.
+These build settings route proxy-aware HTTP/HTTPS clients; they do not enforce
+the runtime sandbox's network isolation or allowlist. Image preparation can
+download dependencies even when the eventual verifier runs offline.
+
+Proxied Dockerfile builds require Buildah or local Podman. Automatic selection
+excludes Docker when SOCKS is configured, and explicitly selecting Docker fails:
+its daemon performs image pulls and cannot inherit URSA's temporary proxy.
 
 SOCKS configuration and credentials stay on the host. HTTP requests, HTTPS
 tunnels, and dedicated model forwards all use SOCKS, with no direct fallback on

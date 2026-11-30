@@ -8,13 +8,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
+import hmac
 import ipaddress
 import json
 import os
+import secrets
 import signal
 import ssl
 import sys
+from functools import partial
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -172,9 +176,12 @@ class SocksProxy:
 class HostProxy:
     """Forward HTTP(S); allowed_hosts=None explicitly permits any destination."""
 
-    def __init__(self, transport, allowed_hosts, socks_proxy=None):
+    def __init__(
+        self, transport, allowed_hosts, socks_proxy=None, authorization=None
+    ):
         self.transport = transport
         self.allowed_hosts = allowed_hosts
+        self.authorization = authorization
         self.connect = (
             socks_proxy.connect if socks_proxy else asyncio.open_connection
         )
@@ -209,6 +216,7 @@ class HostProxy:
         self.tasks.add(task)
         protocol = h11.Connection(h11.SERVER, max_incomplete_event_size=65536)
         response_started = False
+        method = None
 
         async def event():
             while True:
@@ -222,6 +230,24 @@ class HostProxy:
             writer.write(protocol.send(value))
             await writer.drain()
 
+        async def reject(status, body=b"", headers=()):
+            nonlocal response_started
+            response_started = True
+            headers = [
+                (b"Connection", b"close"),
+                (b"Content-Length", str(len(body)).encode()),
+                *headers,
+            ]
+            # Malformed requests may leave h11 unable to serialize a response.
+            writer.write(
+                f"HTTP/1.1 {status} Proxy Error\r\n".encode()
+                + b"".join(k + b": " + v + b"\r\n" for k, v in headers)
+                + b"\r\n"
+            )
+            if method != "HEAD":
+                writer.write(body)
+            await writer.drain()
+
         try:
             # Read exactly the headers: CONNECT payload must stay in reader.
             headers = await asyncio.wait_for(
@@ -232,26 +258,24 @@ class HostProxy:
             if not isinstance(request, h11.Request):
                 raise ValueError("Expected an HTTP request")
             method = request.method.decode("ascii")
+            if self.authorization is not None and not hmac.compare_digest(
+                dict(request.headers).get(b"proxy-authorization", b""),
+                self.authorization,
+            ):
+                await reject(
+                    407,
+                    headers=[
+                        (b"Proxy-Authenticate", b'Basic realm="ursa-build"')
+                    ],
+                )
+                return
             target = request.target.decode("ascii")
             if method == "CONNECT":
                 endpoint = authority(target)
             else:
                 endpoint = destination(target)
             if not self.permits(endpoint):
-                message = b"Destination is not allowlisted\n"
-                await send(
-                    h11.Response(
-                        status_code=403,
-                        headers=[
-                            (b"connection", b"close"),
-                            (b"content-length", str(len(message)).encode()),
-                        ],
-                    )
-                )
-                response_started = True
-                if method != "HEAD":
-                    await send(h11.Data(data=message))
-                await send(h11.EndOfMessage())
+                await reject(403, b"Destination is not allowlisted\n")
                 return
             if method == "CONNECT":
                 peer_reader, peer_writer = await asyncio.wait_for(
@@ -336,12 +360,8 @@ class HostProxy:
                     )
                     else 502
                 )
-                writer.write(
-                    f"HTTP/1.1 {status} Proxy Error\r\n"
-                    "Content-Length: 0\r\nConnection: close\r\n\r\n".encode()
-                )
                 with contextlib.suppress(OSError):
-                    await writer.drain()
+                    await reject(status)
         finally:
             try:
                 await close(writer)
@@ -350,16 +370,11 @@ class HostProxy:
 
 
 @contextlib.asynccontextmanager
-async def host_server(socket_path: Path, allowed_hosts, *, upstream_proxy=None):
+async def _serve_proxy(
+    listen, allowed_hosts, upstream_proxy, *, authorization=None
+):
     import httpx
 
-    socket_path = socket_path.absolute()
-    socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    parent = socket_path.parent.stat()
-    if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
-        raise ValueError("Socket directory must be owned by you and mode 0700")
-    if socket_path.exists() or socket_path.is_symlink():
-        raise FileExistsError(socket_path)
     socks_proxy = SocksProxy(upstream_proxy) if upstream_proxy else None
     options = {"verify": ssl.create_default_context(), "trust_env": False}
     if socks_proxy:
@@ -371,12 +386,10 @@ async def host_server(socket_path: Path, allowed_hosts, *, upstream_proxy=None):
     else:
         transport = httpx.AsyncHTTPTransport(**options)
     async with transport:
-        proxy = HostProxy(transport, allowed_hosts, socks_proxy)
-        server = await asyncio.start_unix_server(
-            proxy.handle, path=socket_path, limit=65536
+        proxy = HostProxy(
+            transport, allowed_hosts, socks_proxy, authorization=authorization
         )
-        os.chmod(socket_path, 0o600)
-        inode = socket_path.stat().st_ino
+        server = await listen(proxy.handle)
         try:
             yield server
         finally:
@@ -385,8 +398,55 @@ async def host_server(socket_path: Path, allowed_hosts, *, upstream_proxy=None):
             server.close()
             await proxy.stop()
             await server.wait_closed()
+
+
+@contextlib.asynccontextmanager
+async def host_server(socket_path: Path, allowed_hosts, *, upstream_proxy=None):
+    socket_path = socket_path.absolute()
+    socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    parent = socket_path.parent.stat()
+    if parent.st_uid != os.getuid() or parent.st_mode & 0o077:
+        raise ValueError("Socket directory must be owned by you and mode 0700")
+    if socket_path.exists() or socket_path.is_symlink():
+        raise FileExistsError(socket_path)
+    listen = partial(asyncio.start_unix_server, path=socket_path, limit=65536)
+    async with _serve_proxy(listen, allowed_hosts, upstream_proxy) as server:
+        os.chmod(socket_path, 0o600)
+        inode = socket_path.stat().st_ino
+        try:
+            yield server
+        finally:
             if socket_path.exists() and socket_path.stat().st_ino == inode:
                 socket_path.unlink()
+
+
+@contextlib.asynccontextmanager
+async def build_environment(upstream_proxy):
+    """Provide an authenticated loopback HTTP proxy to host build tools.
+
+    Return a private subprocess environment, never change os.environ. Build
+    tools see only a temporary credential; SOCKS credentials stay in this process.
+    """
+    if not upstream_proxy:
+        yield None
+        return
+    token = secrets.token_urlsafe(32)
+    authorization = b"Basic " + base64.b64encode(f"ursa:{token}".encode())
+    listen = partial(
+        asyncio.start_server, host="127.0.0.1", port=0, limit=65536
+    )
+    async with _serve_proxy(
+        listen, None, upstream_proxy, authorization=authorization
+    ) as server:
+        port = server.sockets[0].getsockname()[1]
+        endpoint = f"http://ursa:{token}@127.0.0.1:{port}"
+        environment = dict(os.environ)
+        environment.pop("URSA_HARBOR_UPSTREAM_PROXY", None)
+        for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+            environment[name] = environment[name.lower()] = (
+                "" if name == "NO_PROXY" else endpoint
+            )
+        yield environment
 
 
 @contextlib.asynccontextmanager

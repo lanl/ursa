@@ -1,14 +1,19 @@
 """Transport and policy tests for Harbor's Unix-socket network proxy."""
 
 import asyncio
+import gzip
+import hashlib
+import io
 import ipaddress
 import os
 import socket
 import struct
+import sys
+import tarfile
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 import pytest
@@ -16,7 +21,7 @@ from aiohttp import web
 
 pytest.importorskip("harbor")
 
-from ursa.integrations.harbor import network_proxy
+from ursa.integrations.harbor import UrsaHarborAgent, network_proxy
 from ursa.integrations.harbor.network_proxy import (
     HostProxy,
     SocksProxy,
@@ -576,6 +581,140 @@ async def test_http_and_connect_use_upstream_socks_with_remote_dns(
         assert [call for call in calls if call] == [
             ("only-at-proxy.invalid", port)
         ] * 2
+
+
+@pytest.mark.parametrize("reject", [False, True])
+async def test_build_proxy_auth_remote_dns_and_cleanup(
+    tmp_path, monkeypatch, reject
+):
+    async def origin(request):
+        assert "Proxy-Authorization" not in request.headers
+        return web.Response(text="build download")
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("HTTPS_PROXY", "http://unreachable.invalid:1")
+    async with (
+        upstream(origin) as url,
+        socks_server(
+            auth=("host-user", "host-secret"), fragment=True, reject=reject
+        ) as (socks, calls),
+    ):
+        monkeypatch.setenv("URSA_HARBOR_UPSTREAM_PROXY", socks)
+        async with (
+            network_proxy.build_environment(socks) as environment,
+            network_proxy.build_environment(socks) as other,
+        ):
+            parsed = urlsplit(environment["HTTP_PROXY"])
+            endpoint = (parsed.hostname, parsed.port)
+            assert parsed.hostname == "127.0.0.1"
+            assert environment["HTTPS_PROXY"] == environment["https_proxy"]
+            assert environment["NO_PROXY"] == environment["no_proxy"] == ""
+            assert "URSA_HARBOR_UPSTREAM_PROXY" not in environment
+            assert "host-secret" not in environment["HTTPS_PROXY"]
+            target = f"http://only-at-proxy.invalid:{destination(url)[1]}/"
+            unauthenticated = f"http://{parsed.hostname}:{parsed.port}"
+            assert environment["HTTP_PROXY"] != other["HTTP_PROXY"]
+            for auth in (
+                None,
+                ("ursa", urlsplit(other["HTTP_PROXY"]).password),
+            ):
+                async with httpx.AsyncClient(
+                    proxy=httpx.Proxy(unauthenticated, auth=auth),
+                    trust_env=False,
+                ) as client:
+                    for method in ("GET", "HEAD", "CONNECT"):
+                        response = await client.request(method, target)
+                        assert (
+                            response.status_code == 407 and not response.content
+                        )
+            assert not calls
+            async with httpx.AsyncClient(
+                proxy=environment["HTTP_PROXY"], trust_env=False
+            ) as client:
+                response = await client.get(target)
+                assert response.status_code == (502 if reject else 200)
+                if not reject:
+                    assert response.text == "build download"
+            assert ("only-at-proxy.invalid", destination(url)[1]) in calls
+        with pytest.raises(OSError):
+            await asyncio.open_connection(*endpoint)
+    assert os.environ["NO_PROXY"] == "*"
+    assert os.environ["HTTPS_PROXY"] == "http://unreachable.invalid:1"
+
+
+async def test_ursa_host_download_and_wheel_build_use_socks(
+    tmp_path, monkeypatch
+):
+    from ursa.integrations import harbor
+
+    content = b"verified uv binary"
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w") as bundle:
+        member = tarfile.TarInfo("release/uv")
+        member.size = len(content)
+        bundle.addfile(member, io.BytesIO(content))
+    data = gzip.compress(archive.getvalue())
+    name = "uv-x86_64-unknown-linux-musl.tar.gz"
+    checksum = f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
+    requests = []
+
+    async def origin(request):
+        assert "Proxy-Authorization" not in request.headers
+        requests.append(request.path)
+        return web.Response(
+            body=checksum if request.path.endswith(".sha256") else data
+        )
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    async with (
+        upstream(origin) as url,
+        socks_server(auth=("host-user", "host-secret")) as (socks, calls),
+        network_proxy.build_environment(socks) as env,
+    ):
+        port = destination(url)[1]
+        download = httpx.stream
+
+        def redirected(method, url, **kwargs):
+            return download(
+                method,
+                url.replace(
+                    "https://releases.astral.sh",
+                    f"http://uv.only-at-proxy.invalid:{port}",
+                ),
+                **kwargs,
+            )
+
+        monkeypatch.setattr(harbor.httpx, "stream", redirected)
+        binary = tmp_path / "downloaded-uv"
+        await asyncio.to_thread(
+            UrsaHarborAgent._stage_uv_binary,
+            "x86_64",
+            binary,
+            env,
+        )
+        assert binary.read_bytes() == content
+        assert binary.stat().st_mode & 0o777 == 0o755
+
+        # Run a real child process to verify uv build inherits the proxy. This
+        # fake build backend requests its dependency before emitting a wheel.
+        uv = tmp_path / "uv"
+        uv.write_text(
+            f"#!{sys.executable}\n"
+            "import sys, pathlib, urllib.request\n"
+            f"urllib.request.urlopen('http://wheel.only-at-proxy.invalid:{port}/dependency').read()\n"
+            "pathlib.Path(sys.argv[sys.argv.index('--out-dir') + 1], 'ursa_ai-1.0-py3-none-any.whl').write_bytes(b'wheel')\n"
+        )
+        uv.chmod(0o700)
+        monkeypatch.setattr(harbor.shutil, "which", lambda _name: str(uv))
+        wheel = await asyncio.to_thread(
+            UrsaHarborAgent._build_wheel, tmp_path, tmp_path / "dist", env
+        )
+        assert wheel.read_bytes() == b"wheel"
+    assert len(requests) == 3
+    assert {call[0] for call in calls if call} == {
+        "uv.only-at-proxy.invalid",
+        "wheel.only-at-proxy.invalid",
+    }
 
 
 @pytest.mark.parametrize("method", ["GET", "CONNECT"])

@@ -18,16 +18,19 @@ import re
 import secrets
 import shlex
 import shutil
+import ssl
 import subprocess
 import sysconfig
 import tarfile
 import tempfile
 import urllib.request
 from collections.abc import Sequence
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
 from urllib.parse import quote, urlparse
 
+import httpx
 import typer
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
@@ -572,7 +575,9 @@ class UrsaHarborAgent(BaseInstalledAgent):
         shutil.copytree(source, destination, ignore=ignored)
 
     @staticmethod
-    def _build_wheel(source: Path, destination: Path) -> Path:
+    def _build_wheel(
+        source: Path, destination: Path, env: dict[str, str] | None = None
+    ) -> Path:
         """Build one wheel for the implicit local URSA installation."""
         uv = shutil.which("uv")
         if uv is None:
@@ -593,6 +598,7 @@ class UrsaHarborAgent(BaseInstalledAgent):
             capture_output=True,
             text=True,
             timeout=300,
+            env=env,
         )
         if result.returncode:
             detail = result.stderr or result.stdout
@@ -777,7 +783,9 @@ class UrsaHarborAgent(BaseInstalledAgent):
             return None
 
     @classmethod
-    def _stage_uv_binary(cls, machine: str, destination: Path) -> None:
+    def _stage_uv_binary(
+        cls, machine: str, destination: Path, env: dict[str, str] | None = None
+    ) -> None:
         """Download and verify a portable uv binary for the architecture."""
         match machine.strip().lower():
             case "amd64" | "x86_64":
@@ -793,11 +801,21 @@ class UrsaHarborAgent(BaseInstalledAgent):
             "https://releases.astral.sh/github/uv/releases/download/"
             f"{cls._UV_VERSION}/{archive_name}"
         )
-        checksum_request = urllib.request.Request(
-            f"{url}.sha256", headers={"User-Agent": "ursa-harbor"}
+        download = partial(
+            httpx.stream,
+            "GET",
+            proxy=env["HTTPS_PROXY"] if env else None,
+            trust_env=env is None,
+            verify=ssl.create_default_context(),
+            headers={"User-Agent": "ursa-harbor"},
+            follow_redirects=True,
+            timeout=120,
         )
-        with urllib.request.urlopen(checksum_request, timeout=120) as response:
-            checksum_fields = response.read(1024).decode("ascii").split()
+        with download(f"{url}.sha256") as response:
+            response.raise_for_status()
+            checksum_fields = (
+                next(response.iter_bytes(1024), b"").decode("ascii").split()
+            )
         if (
             len(checksum_fields) != 2
             or checksum_fields[1] != archive_name
@@ -808,14 +826,10 @@ class UrsaHarborAgent(BaseInstalledAgent):
         with tempfile.TemporaryDirectory(prefix="ursa-harbor-uv-") as temp_dir:
             archive = Path(temp_dir) / archive_name
             digest = hashlib.sha256()
-            archive_request = urllib.request.Request(
-                url, headers={"User-Agent": "ursa-harbor"}
-            )
-            with urllib.request.urlopen(
-                archive_request, timeout=120
-            ) as response:
+            with download(url) as response:
+                response.raise_for_status()
                 with archive.open("wb") as output:
-                    while chunk := response.read(1024 * 1024):
+                    for chunk in response.iter_bytes(1024 * 1024):
                         digest.update(chunk)
                         output.write(chunk)
             if digest.hexdigest() != expected_sha256:
@@ -823,26 +837,21 @@ class UrsaHarborAgent(BaseInstalledAgent):
                     "downloaded uv archive failed SHA-256 validation"
                 )
             with tarfile.open(archive, "r:gz") as bundle:
-                member = next(
-                    (
-                        item
-                        for item in bundle.getmembers()
-                        if item.isfile()
-                        and PurePosixPath(item.name).name == "uv"
-                    ),
-                    None,
-                )
-                if member is None:
+                for member in bundle:
+                    if (
+                        member.isfile()
+                        and PurePosixPath(member.name).name == "uv"
+                    ):
+                        with (
+                            bundle.extractfile(member) as source,
+                            destination.open("wb") as output,
+                        ):
+                            shutil.copyfileobj(source, output)
+                        break
+                else:
                     raise RuntimeError(
                         "downloaded uv archive does not contain uv"
                     )
-                source = bundle.extractfile(member)
-                if source is None:
-                    raise RuntimeError(
-                        "could not read uv from downloaded archive"
-                    )
-                with source, destination.open("wb") as output:
-                    shutil.copyfileobj(source, output)
         destination.chmod(0o755)
 
     async def install(self, environment: BaseEnvironment) -> None:
@@ -866,6 +875,15 @@ class UrsaHarborAgent(BaseInstalledAgent):
             await self._install_packages(environment)
         self._remote_config_file = f"{self._INSTALL_ROOT}/tmp/ursa-config.json"
         await self._upload_native_config(environment, native_config)
+
+    @staticmethod
+    async def _host_install(environment, operation, *args):
+        from ursa.integrations.harbor import network_proxy
+
+        async with network_proxy.build_environment(
+            getattr(environment, "_upstream_proxy", None)
+        ) as env:
+            return await asyncio.to_thread(operation, *args, env)
 
     async def _install_packages(self, environment: BaseEnvironment) -> None:
         """Install the runtime without materializing trial configuration."""
@@ -895,7 +913,9 @@ class UrsaHarborAgent(BaseInstalledAgent):
             prefix="ursa-harbor-uv-upload-"
         ) as temp_dir:
             staged_uv = Path(temp_dir) / "uv"
-            await asyncio.to_thread(self._stage_uv_binary, machine, staged_uv)
+            await self._host_install(
+                environment, self._stage_uv_binary, machine, staged_uv
+            )
             await environment.upload_file(
                 staged_uv, f"{install_root}/tmp/uv-upload"
             )
@@ -919,8 +939,8 @@ class UrsaHarborAgent(BaseInstalledAgent):
                 with tempfile.TemporaryDirectory(
                     prefix="ursa-harbor-wheel-"
                 ) as temp_dir:
-                    wheel = await asyncio.to_thread(
-                        self._build_wheel, source, Path(temp_dir)
+                    wheel = await self._host_install(
+                        environment, self._build_wheel, source, Path(temp_dir)
                     )
                     remote_source = f"{install_root}/tmp/{wheel.name}"
                     await environment.upload_file(wheel, remote_source)
