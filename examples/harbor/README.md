@@ -233,6 +233,13 @@ selected install layers. Omit `--agent` to build only images. Cached layers
 persist independently of artifact retention; clear them only when no trials or
 prebuilds are running.
 
+Dockerfile builds try available builders in order: Buildah, Podman, then Docker.
+Set `URSA_HARBOR_BUILDER=buildah`, `podman`, or `docker` to use only that builder;
+a path to an executable with one of those names is also accepted. An unavailable
+or failing selected builder produces an error without falling back. Unset or
+empty restores automatic selection. Valid cached images are reused regardless
+of the builder setting.
+
 ### Compose and networking
 
 `environment/docker-compose.yaml` starts sidecars through

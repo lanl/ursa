@@ -644,6 +644,54 @@ async def test_marking_a_live_sif_twice_keeps_its_usage_marker(
     assert marker.read_text().splitlines() == [environment._sif_use_token]
 
 
+@pytest.mark.parametrize(
+    "selected", ["", "buildah", "podman", "docker", "/opt/bin/podman"]
+)
+def test_builder_selection(tmp_path, monkeypatch, selected):
+    environment = _environment(tmp_path)
+    monkeypatch.setenv("URSA_HARBOR_BUILDER", selected)
+    monkeypatch.setattr(
+        harbor_singularity.shutil,
+        "which",
+        lambda name: name if name.startswith("/") else f"/usr/bin/{name}",
+    )
+    assert environment._builders() == (
+        [selected if selected.startswith("/") else f"/usr/bin/{selected}"]
+        if selected
+        else ["/usr/bin/buildah", "/usr/bin/podman", "/usr/bin/docker"]
+    )
+
+
+@pytest.mark.parametrize(
+    "selected", ["unknown", "podman --remote", "missing/buildah"]
+)
+def test_invalid_builder_does_not_fall_back(tmp_path, monkeypatch, selected):
+    environment = _environment(tmp_path)
+    monkeypatch.setenv("URSA_HARBOR_BUILDER", selected)
+    monkeypatch.setattr(harbor_singularity.shutil, "which", lambda name: None)
+    with pytest.raises((ValueError, RuntimeError), match="URSA_HARBOR_BUILDER"):
+        environment._builders()
+
+
+async def test_selected_builder_failure_does_not_try_other_builders(
+    tmp_path, monkeypatch
+):
+    environment = _environment(tmp_path)
+    monkeypatch.setenv("URSA_HARBOR_BUILDER", "podman")
+    monkeypatch.setattr(
+        harbor_singularity.shutil, "which", lambda name: f"/bin/{name}"
+    )
+    monkeypatch.setattr(
+        environment, "_is_valid_sif", AsyncMock(return_value=False)
+    )
+    build = AsyncMock(side_effect=RuntimeError("build failed"))
+    monkeypatch.setattr(environment, "_build_with", build)
+    with pytest.raises(RuntimeError, match="build failed"):
+        await environment._build_dockerfile_sif(False)
+    assert build.await_count == 1
+    assert build.call_args.args[0] == "/bin/podman"
+
+
 async def test_image_pull_cache_reuses_valid_images_and_refreshes_on_request(
     tmp_path, monkeypatch
 ):

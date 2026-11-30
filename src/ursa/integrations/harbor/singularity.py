@@ -1501,6 +1501,27 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
             finally:
                 temporary.unlink(missing_ok=True)
 
+    def _builders(self) -> list[str]:
+        selected = os.environ.get("URSA_HARBOR_BUILDER", "").strip()
+        names = ("buildah", "podman", "docker")
+        if selected and Path(selected).name not in names:
+            raise ValueError(
+                "URSA_HARBOR_BUILDER must be buildah, podman, docker, "
+                "or a path to one of those executables"
+            )
+        builders = [
+            path
+            for name in ((selected,) if selected else names)
+            if (path := shutil.which(name)) is not None
+        ]
+        if not builders:
+            raise RuntimeError(
+                f"Selected URSA_HARBOR_BUILDER is not executable: {selected}"
+                if selected
+                else "Building a Dockerfile requires " + " or ".join(names)
+            )
+        return builders
+
     async def _build_dockerfile_sif(
         self,
         force_build: bool,
@@ -1521,16 +1542,7 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
         async with AsyncFileLock(output.with_suffix(".lock")):
             if not force_build and await self._is_valid_sif(output):
                 return output
-            builders = [
-                builder
-                for name in ("buildah", "podman", "docker")
-                if (builder := shutil.which(name)) is not None
-            ]
-            if not builders:
-                raise RuntimeError(
-                    "Building a Dockerfile for Singularity requires buildah, "
-                    "podman, or docker"
-                )
+            builders = self._builders()
             temporary = output.with_suffix(".tmp.sif")
             build_log_path = output.with_suffix(".build.log")
             build_log_path.unlink(missing_ok=True)
