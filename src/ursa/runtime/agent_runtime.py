@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import shutil
 from collections import deque
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -40,7 +41,7 @@ from ursa.messaging.messages import (
     agent_message_wait_result,
     attach_agent_message_instructions,
 )
-from ursa.security import enforce_model_group_policy
+from ursa.security import enforce_model_group_policy, group_agents_dir
 from ursa.util.async_utils import cancel_tasks, maybe_await
 from ursa.util.has_optional_dep_group import has_optional_dep_group
 from ursa.util.inference_providers import validate_model_provider
@@ -54,6 +55,7 @@ from ursa.util.secrets import SecretReference
 from .manager import AgentContext, AgentManager, AgentSpec
 
 LOGGER = logging.getLogger(__name__)
+EPHEMERAL_AGENT_PREFIX = "tmp_"
 
 _AGENT_TYPES = (
     ("chat", "ChatAgent", None),
@@ -734,6 +736,18 @@ class AgentRuntime:
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.agent_name = self.config.agent_name
         self.group = self.config.group
+        self._ephemeral_agent = self.agent_name is None
+        self.session_agent_name = (
+            f"{EPHEMERAL_AGENT_PREFIX}{uuid4().hex}"
+            if self._ephemeral_agent
+            else self.agent_name
+        )
+        self.card_database_path = (
+            group_agents_dir(self.group)
+            / self.session_agent_name
+            / "db"
+            / "checkpointer.db"
+        )
         self.inference_provider = self.config.llm_model.inference_provider
         self.embedding_inference_provider = (
             self.config.emb_model.inference_provider
@@ -822,9 +836,10 @@ class AgentRuntime:
         # copying TemporaryDirectory's cleanup finalizer while filtering options.
         config = config.model_copy(
             update={
+                "agent_name": self.session_agent_name,
                 "agent_config": {
                     name: dict(config.agent_config.get(name) or {})
-                }
+                },
             }
         )
         payload = {
@@ -1668,11 +1683,9 @@ class AgentRuntime:
                             if self.config.subagents.embedding_model is not None
                             else self.config.emb_model
                         ),
-                        # Every hierarchy member writes to the root's durable
-                        # agent store. Their thread IDs below remain distinct,
-                        # so LangGraph keeps each agent's history isolated
-                        # inside the shared checkpoint database.
-                        "agent_name": self.config.agent_name,
+                        # Keep the hierarchy in the session store, with a
+                        # distinct thread for each agent.
+                        "agent_name": self.session_agent_name,
                         "thread_id": f"{self.thread_id}:{child_path}",
                     }
                 )
@@ -1922,6 +1935,16 @@ class AgentRuntime:
                 await self._manager.aclose()
             else:
                 await self._unregister_owned_agents()
+            await asyncio.to_thread(self._remove_ephemeral_agent)
+
+    def _remove_ephemeral_agent(self) -> None:
+        """Remove only the temporary agent directory created for this session."""
+        name = self.session_agent_name
+        if not self._ephemeral_agent or not name.startswith(
+            EPHEMERAL_AGENT_PREFIX
+        ):
+            return
+        shutil.rmtree(group_agents_dir(self.group) / name, ignore_errors=True)
 
     async def _unregister_owned_agents(self) -> None:
         for runtime_id in reversed(tuple(self._dynamic_runtime_ids)):

@@ -26,7 +26,6 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from tests.agents.utils import (
     RecordingChatModel,
-    ScriptedRecordingChatModel,
     assert_requests_provider_valid,
 )
 from ursa import security
@@ -34,7 +33,7 @@ from ursa.agents.chat_agent import BasicChatAgent, ChatAgent
 from ursa.agents.execution_agent import ReviewAssessment
 from ursa.agents.planning_agent import Plan, PlanStep
 from ursa.cli.config import ChatModelConfig, UrsaConfig
-from ursa.cli.runtime import HITL
+from ursa.runtime import AgentRuntime, RuntimeConfig
 
 CHAT_PROMPT = "CHAT PROMPT SENTINEL"
 
@@ -79,17 +78,30 @@ def _recording_models(monkeypatch):
     built = []
 
     def init_chat_model(self):
-        built.append(ScriptedRecordingChatModel(structured_factory=_structured))
+        built.append(RecordingChatModel(structured_factory=_structured))
         return built[-1]
 
     monkeypatch.setattr(ChatModelConfig, "init_chat_model", init_chat_model)
     monkeypatch.setattr(
-        "ursa.cli.runtime.validate_model_provider", lambda *a, **k: None
+        "ursa.runtime.agent_runtime.validate_model_provider",
+        lambda *a, **k: None,
     )
     monkeypatch.setattr(
-        "ursa.cli.runtime.enforce_model_group_policy", lambda *a, **k: None
+        "ursa.runtime.agent_runtime.enforce_model_group_policy",
+        lambda *a, **k: None,
     )
     return built
+
+
+def _runtime(tmp_path, *, agent_name=None, agent_config=None):
+    return AgentRuntime(
+        UrsaConfig(
+            workspace=tmp_path,
+            agent_name=agent_name,
+            agent_config=agent_config or {},
+            runtime=RuntimeConfig(backend="thread"),
+        )
+    )
 
 
 async def _turn(hitl, built, agent, prompt):
@@ -104,6 +116,12 @@ async def _turn(hitl, built, agent, prompt):
         requests.extend(model.calls[start:])
     assert requests, f"the {agent} turn made no model call"
     return requests
+
+
+async def _state(runtime, agent_name):
+    runtime_agent = runtime.agents[agent_name]
+    snapshot = await runtime._manager.snapshot(runtime_agent.runtime_id)
+    return snapshot.state
 
 
 def _system_contents(messages):
@@ -121,7 +139,7 @@ async def test_chat_leads_with_its_prompt_whichever_agent_spoke_first(
     first, tmp_path, monkeypatch, chat_prompt
 ):
     built = _recording_models(monkeypatch)
-    hitl = HITL(UrsaConfig(workspace=tmp_path))
+    hitl = _runtime(tmp_path)
     try:
         await _turn(hitl, built, first, "Do something small.")
         requests = await _turn(hitl, built, "chat", "A plain chat message.")
@@ -136,7 +154,7 @@ async def test_named_session_chat_leads_with_its_prompt(
     first, tmp_path, monkeypatch, chat_prompt
 ):
     built = _recording_models(monkeypatch)
-    hitl = HITL(UrsaConfig(workspace=tmp_path, agent_name="shared-history"))
+    hitl = _runtime(tmp_path, agent_name="shared-history")
     try:
         await _turn(hitl, built, first, "Do something small.")
         requests = await _turn(hitl, built, "chat", "A plain chat message.")
@@ -151,7 +169,7 @@ async def test_chat_after_plan_then_execute_runs_under_the_chat_prompt(
 ):
     # The documented CLI flow: plan, execute the plan, then keep talking.
     built = _recording_models(monkeypatch)
-    hitl = HITL(UrsaConfig(workspace=tmp_path))
+    hitl = _runtime(tmp_path)
     try:
         await _turn(hitl, built, "plan", "Write a small workflow.")
         await _turn(hitl, built, "execute", "Execute the plan.")
@@ -171,7 +189,7 @@ async def test_chat_prompt_is_rebuilt_for_every_request(tmp_path, monkeypatch):
         lambda: current["prompt"],
     )
     built = _recording_models(monkeypatch)
-    hitl = HITL(UrsaConfig(workspace=tmp_path))
+    hitl = _runtime(tmp_path)
     try:
         first = await _turn(hitl, built, "chat", "First message.")
         current["prompt"] = "CHAT PROMPT TWO"
@@ -189,7 +207,7 @@ async def test_chat_prompt_leads_every_request_of_a_tool_loop(
     # respond, tool node, respond, on a history another agent started: the
     # prompt must reach both chat requests.
     built = _recording_models(monkeypatch)
-    hitl = HITL(UrsaConfig(workspace=tmp_path))
+    hitl = _runtime(tmp_path)
     try:
         await _turn(hitl, built, "execute", "Do something small.")
         await hitl.get_agent("chat")
@@ -215,10 +233,10 @@ async def test_chat_first_session_still_stores_the_prompt_it_started_with(
     # The stored history keeps its shape: a thread chat started still begins
     # with the chat prompt, so what summarization counts does not change.
     built = _recording_models(monkeypatch)
-    hitl = HITL(UrsaConfig(workspace=tmp_path))
+    hitl = _runtime(tmp_path)
     try:
         await _turn(hitl, built, "chat", "A plain chat message.")
-        stored = hitl.agents["chat"].state["messages"]
+        stored = (await _state(hitl, "chat"))["messages"]
     finally:
         await hitl.aclose()
 
@@ -253,37 +271,40 @@ async def test_stored_history_keeps_its_leading_message_when_chat_rewrites_it(
     tmp_path, monkeypatch, chat_prompt
 ):
     # The chat prompt goes into the request only. Summarization rewrites the
-    # stored history, and what leads it (here the executor prompt, which the
-    # execution agent's later requests rely on) must survive that.
+    # stored history, and its existing leading system message must survive.
     built = _recording_models(monkeypatch)
-    hitl = HITL(UrsaConfig(workspace=tmp_path))
+    hitl = _runtime(
+        tmp_path,
+        agent_config={
+            "chat": {"tokens_before_summarize": 1, "messages_to_keep": 1}
+        },
+    )
     try:
         await _turn(hitl, built, "execute", "Do something small.")
+        stored_leader = _system_contents(
+            (await _state(hitl, "execute"))["messages"]
+        )
         await _turn(hitl, built, "chat", "First message.")
-        chat = hitl.agents["chat"]._agent
-        chat.tokens_before_summarize = 1
-        chat.messages_to_keep = 1
         await _turn(hitl, built, "chat", "Second message.")
-        stored = hitl.agents["chat"].state["messages"]
-        executor_prompt = hitl.agents["execute"]._agent.executor_prompt
+        stored = (await _state(hitl, "chat"))["messages"]
     finally:
         await hitl.aclose()
 
     assert any("[Summary" in str(m.content) for m in stored)
     assert isinstance(stored[0], SystemMessage)
-    assert _system_contents(stored) == [executor_prompt]
+    assert _system_contents(stored) == stored_leader
 
 
 async def test_mixed_session_stores_and_sends_no_stray_system_message(
     tmp_path, monkeypatch, chat_prompt
 ):
     built = _recording_models(monkeypatch)
-    hitl = HITL(UrsaConfig(workspace=tmp_path))
+    hitl = _runtime(tmp_path)
     try:
         await _turn(hitl, built, "execute", "Do something small.")
         await _turn(hitl, built, "chat", "A plain chat message.")
         await _turn(hitl, built, "chat", "Another plain chat message.")
-        stored = hitl.agents["chat"].state["messages"]
+        stored = (await _state(hitl, "chat"))["messages"]
     finally:
         await hitl.aclose()
 
