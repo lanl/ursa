@@ -1,4 +1,5 @@
 import fnmatch
+import json
 import re
 import shutil
 import sqlite3
@@ -178,7 +179,9 @@ def add_agent_management_subcommands(subparsers) -> None:
     )
 
     history_parser = ArgumentParser()
-    history_parser.add_argument("--name", type=str, help="Agent name.")
+    history_parser.add_argument(
+        "--name", type=str, help="Agent name.", required=True
+    )
     history_parser.add_argument(
         "--group", default="default", type=str, help="Group name."
     )
@@ -528,29 +531,29 @@ def history(
 ):
     group_name = validate_group_name(group_name)
     agents_dir = _group_agents_dir(group_name)
+    agent_name = validate_agent_name(agent_name)
+
     sqlite_path = agents_dir / agent_name / "db" / "checkpointer.db"
     if not sqlite_path.is_file():
         raise FileNotFoundError(
             f"Does not exist: {sqlite_path}. Cannot extract chat history."
         )
 
-    import json
-    import sqlite3
-
     from langgraph.checkpoint.sqlite import SqliteSaver
 
-    conn = sqlite3.connect(sqlite_path, check_same_thread=False)
-    checkpointer = SqliteSaver(conn)
     jsonl = []
-    for record in reversed(list(checkpointer.list(None))):
-        if record.pending_writes:
-            for pw in record.pending_writes:
-                if pw[1] == "messages":
-                    for msg in pw[-1]:
-                        match mode:
-                            case "json":
-                                jsonl.append(msg.dict())
-                        print()  # noqa: T201
+    with sqlite3.connect(sqlite_path, check_same_thread=False) as conn:
+        checkpointer = SqliteSaver(conn)
+        for record in reversed(list(checkpointer.list(None))):
+            if record.pending_writes:
+                for pw in record.pending_writes:
+                    if pw[1] == "messages":
+                        for msg in pw[-1]:
+                            match mode:
+                                # TODO 11/30/2026 (alui)
+                                # - Implement `text` case.
+                                case "json":
+                                    jsonl.append(msg.model_dump(mode="json"))
 
     if mode == "json":
         from rich import print_json  # noqa
