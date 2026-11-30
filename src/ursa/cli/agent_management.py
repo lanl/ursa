@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Literal
 
 from jsonargparse import ArgumentParser
+from langgraph.types import Overwrite
 
 from ursa.security import (
     DEFAULT_GROUP_NAME,
@@ -548,12 +549,12 @@ def history(
             if record.pending_writes:
                 for pw in record.pending_writes:
                     if pw[1] == "messages":
-                        for msg in pw[-1]:
-                            match mode:
-                                # TODO 11/30/2026 (alui)
-                                # - Implement `text` case.
-                                case "json":
-                                    jsonl.append(msg.model_dump(mode="json"))
+                        messages = pw[-1]
+                        if isinstance(messages, Overwrite):
+                            messages = messages.value
+
+                        for msg in messages:
+                            jsonl.append(msg.model_dump(mode="json"))
 
     if mode == "json":
         from rich import print_json  # noqa
