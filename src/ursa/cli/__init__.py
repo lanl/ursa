@@ -12,6 +12,7 @@ from ursa.cli.agent_management import (
     add_agent_management_subcommands,
     copy_agent,
     delete_agent,
+    history,
     import_agent,
     list_agents,
     save_agent,
@@ -251,6 +252,10 @@ def main(args=None):
             cmd_config = cfg.get(subcommand, None)
             save_agent(cmd_config.name, cmd_config.group)
             return
+        case "history":
+            cmd_config = cfg.get(subcommand, None)
+            history(cmd_config.name, cmd_config.group)
+
         case "copy-agent":
             cmd_config = cfg.get(subcommand, None)
             copy_agent(

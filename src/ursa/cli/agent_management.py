@@ -176,6 +176,18 @@ def add_agent_management_subcommands(subparsers) -> None:
         dest="subcommand",
     )
 
+    history_parser = ArgumentParser()
+    history_parser.add_argument("--name", type=str, help="Name of the agent")
+    history_parser.add_argument(
+        "--group", default="default", type=str, help="Name of the group"
+    )
+    subparsers.add_subcommand(
+        "history",
+        history_parser,
+        help="Print chat history from session",
+        dest="subcommand",
+    )
+
 
 def ensure_group_dir(group_name: str) -> Path:
     group_name = validate_group_name(group_name)
@@ -500,3 +512,29 @@ def import_agent(
     print(f"Imported shared agent '{final_name}' into group '{group_name}'")  # noqa: T201
     print(f"Source archive: {archive_file}")  # noqa: T201
     print(f"Destination: {dst}")  # noqa: T201
+
+
+def history(agent_name: str, group_name: str = "default"):
+    group_name = validate_group_name(group_name)
+    agents_dir = _group_agents_dir(group_name)
+    sqlite_path = agents_dir / agent_name / "db" / "checkpointer.db"
+    if not sqlite_path.is_file():
+        raise FileNotFoundError(
+            f"Does not exist: {sqlite_path}. Cannot extract chat history."
+        )
+
+    import sqlite3
+
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    sqlite_path = Path("checkpointer.db")
+    conn = sqlite3.connect(sqlite_path, check_same_thread=False)
+    checkpointer = SqliteSaver(conn)
+    print("History:")  # noqa: T201
+    for record in reversed(list(checkpointer.list(None))):
+        if record.pending_writes:
+            for pw in record.pending_writes:
+                if pw[1] == "messages":
+                    for msg in pw[-1]:
+                        msg.pretty_print()
+                        print()  # noqa: T201
