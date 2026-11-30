@@ -545,8 +545,6 @@ def history(
                 if pw[1] == "messages":
                     for msg in pw[-1]:
                         match mode:
-                            case "text":
-                                NotImplementedError()
                             case "json":
                                 jsonl.append(msg.dict())
                         print()  # noqa: T201
