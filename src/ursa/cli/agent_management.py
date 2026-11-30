@@ -178,12 +178,15 @@ def add_agent_management_subcommands(subparsers) -> None:
     )
 
     history_parser = ArgumentParser()
-    history_parser.add_argument("--name", type=str, help="Name of the agent")
+    history_parser.add_argument("--name", type=str, help="Agent name.")
     history_parser.add_argument(
-        "--group", default="default", type=str, help="Name of the group"
+        "--group", default="default", type=str, help="Group name."
     )
     history_parser.add_argument(
-        "--mode", default="json", type=Literal["json"], help="Mode"
+        "--mode",
+        default="json",
+        type=Literal["json"],
+        help="Format to print history.",
     )
     subparsers.add_subcommand(
         "history",
