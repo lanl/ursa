@@ -20,7 +20,7 @@ from harbor.agents.installed.base import BaseInstalledAgent
 from harbor.models.trial.config import AgentConfig
 from harbor.models.trial.paths import TrialPaths
 
-from ursa.integrations.harbor import UrsaHarborAgent
+from ursa.integrations.harbor import UrsaHarborAgent, network_proxy
 from ursa.integrations.harbor.singularity import (
     DockerfileSingularityEnvironment,
 )
@@ -294,6 +294,10 @@ async def build_agent_layer(
                     f"No cached install layer for {spec!r}. Run prebuild --agent "
                     f"{spec} with the same image, cache, and fakeroot settings first."
                 )
+            if template._upstream_proxy:
+                await network_proxy.SocksProxy(
+                    template._upstream_proxy
+                ).wait_until_ready()
             environment = _InstallEnvironment(
                 base_image,
                 environment_dir=template.environment_dir,

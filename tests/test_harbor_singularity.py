@@ -711,6 +711,11 @@ def test_proxied_builder_selection_excludes_docker(tmp_path, monkeypatch):
 async def test_build_and_pull_proxy_lifecycle(
     tmp_path, monkeypatch, operation, outcome
 ):
+    monkeypatch.setattr(
+        harbor_singularity.network_proxy.SocksProxy,
+        "wait_until_ready",
+        AsyncMock(),
+    )
     environment = _environment(
         tmp_path,
         network_mode=NetworkMode.NO_NETWORK,
@@ -732,7 +737,7 @@ async def test_build_and_pull_proxy_lifecycle(
 
     async def run(*command, env=None, **kwargs):
         nonlocal endpoint
-        assert env["NO_PROXY"] == env["no_proxy"] == ""
+        assert env["NO_PROXY"] == env["no_proxy"] == "localhost,127.0.0.1,::1"
         assert "URSA_HARBOR_UPSTREAM_PROXY" not in env
         assert "secret" not in env["HTTPS_PROXY"]
         endpoint = harbor_singularity.network_proxy.destination(

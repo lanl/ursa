@@ -13,6 +13,7 @@ import contextlib
 import hmac
 import ipaddress
 import json
+import logging
 import os
 import secrets
 import signal
@@ -23,6 +24,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 CONNECT_TIMEOUT = 10
+logger = logging.getLogger(__name__)
 
 
 def authority(value: str) -> tuple[str, int]:
@@ -163,6 +165,48 @@ class SocksProxy:
             ) from None
         # python-socks uses rdns=True instead of a separate socks5h scheme.
         self.url = parsed._replace(scheme="socks5").geturl()
+
+    async def wait_until_ready(self):
+        """Wait for a tunnel's listener before starting any build subprocess."""
+        setting = "URSA_HARBOR_PROXY_WAIT_TIMEOUT"
+        try:
+            timeout = float(os.environ.get(setting, "120"))
+            if not 0 < timeout < float("inf"):
+                raise ValueError
+        except ValueError:
+            raise ValueError(
+                f"{setting} must be a positive number of seconds"
+            ) from None
+        parsed = urlsplit(self.url)
+        endpoint = f"{parsed.hostname}:{parsed.port}"
+        waiting = False
+        try:
+            async with asyncio.timeout(timeout):
+                while True:
+                    try:
+                        _, writer = await asyncio.wait_for(
+                            asyncio.open_connection(
+                                parsed.hostname, parsed.port
+                            ),
+                            CONNECT_TIMEOUT,
+                        )
+                    except OSError:
+                        if not waiting:
+                            logger.warning(
+                                "Waiting up to %gs for upstream SOCKS proxy at %s",
+                                timeout,
+                                endpoint,
+                            )
+                            waiting = True
+                        await asyncio.sleep(1)
+                    else:
+                        await close(writer)
+                        return
+        except TimeoutError:
+            raise TimeoutError(
+                f"Upstream SOCKS proxy at {endpoint} was not ready after {timeout:g}s; "
+                "start holepunch or increase URSA_HARBOR_PROXY_WAIT_TIMEOUT"
+            ) from None
 
     async def connect(self, host: str, port: int):
         from python_socks.async_.asyncio.v2 import Proxy
@@ -430,6 +474,7 @@ async def build_environment(upstream_proxy):
     if not upstream_proxy:
         yield None
         return
+    await SocksProxy(upstream_proxy).wait_until_ready()
     token = secrets.token_urlsafe(32)
     authorization = b"Basic " + base64.b64encode(f"ursa:{token}".encode())
     listen = partial(
@@ -444,7 +489,7 @@ async def build_environment(upstream_proxy):
         environment.pop("URSA_HARBOR_UPSTREAM_PROXY", None)
         for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
             environment[name] = environment[name.lower()] = (
-                "" if name == "NO_PROXY" else endpoint
+                "localhost,127.0.0.1,::1" if name == "NO_PROXY" else endpoint
             )
         yield environment
 

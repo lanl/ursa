@@ -30,6 +30,7 @@ from ursa.integrations.harbor import (
     UrsaHarborAgent,
     _jsonl_token_usage,
 )
+from ursa.integrations.harbor.network_proxy import SocksProxy
 from ursa.integrations.harbor.runner import _run as _runner_run
 from ursa.util import Checkpointer
 from ursa.util.events import AgentEvents
@@ -304,6 +305,7 @@ async def test_install_preserves_requirement_and_uploads_local_sources(
     environment._upstream_proxy = (
         "socks5h://user:secret@localhost:1080" if proxied else None
     )
+    monkeypatch.setattr(SocksProxy, "wait_until_ready", AsyncMock())
     monkeypatch.setattr(
         agent, "_materialize_native_config", lambda **_kwargs: ({}, {})
     )

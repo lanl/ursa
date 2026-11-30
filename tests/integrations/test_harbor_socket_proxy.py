@@ -608,7 +608,11 @@ async def test_build_proxy_auth_remote_dns_and_cleanup(
             endpoint = (parsed.hostname, parsed.port)
             assert parsed.hostname == "127.0.0.1"
             assert environment["HTTPS_PROXY"] == environment["https_proxy"]
-            assert environment["NO_PROXY"] == environment["no_proxy"] == ""
+            assert (
+                environment["NO_PROXY"]
+                == environment["no_proxy"]
+                == "localhost,127.0.0.1,::1"
+            )
             assert "URSA_HARBOR_UPSTREAM_PROXY" not in environment
             assert "host-secret" not in environment["HTTPS_PROXY"]
             target = f"http://only-at-proxy.invalid:{destination(url)[1]}/"
@@ -627,7 +631,7 @@ async def test_build_proxy_auth_remote_dns_and_cleanup(
                         assert (
                             response.status_code == 407 and not response.content
                         )
-            assert not calls
+            assert not any(calls)
             async with httpx.AsyncClient(
                 proxy=environment["HTTP_PROXY"], trust_env=False
             ) as client:
@@ -640,6 +644,96 @@ async def test_build_proxy_auth_remote_dns_and_cleanup(
             await asyncio.open_connection(*endpoint)
     assert os.environ["NO_PROXY"] == "*"
     assert os.environ["HTTPS_PROXY"] == "http://unreachable.invalid:1"
+
+
+async def test_build_waits_for_delayed_proxy(monkeypatch):
+    monkeypatch.setenv("URSA_HARBOR_PROXY_WAIT_TIMEOUT", "3")
+    started = asyncio.Event()
+
+    async def build(url):
+        async with network_proxy.build_environment(url):
+            started.set()
+
+    async def accept(reader, writer):
+        await network_proxy.close(writer)
+
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        task = asyncio.create_task(build(f"socks5://127.0.0.1:{port}"))
+        try:
+            await asyncio.sleep(0.05)
+            assert not started.is_set()
+            async with await asyncio.start_server(accept, sock=listener):
+                await asyncio.wait_for(task, 2)
+            assert started.is_set()
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+async def test_build_proxy_wait_is_bounded_and_sanitized(
+    monkeypatch, caplog, cancelled
+):
+    monkeypatch.setenv("URSA_HARBOR_PROXY_WAIT_TIMEOUT", "0.1")
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+
+        async def build():
+            async with network_proxy.build_environment(
+                f"socks5://user:private-password@127.0.0.1:{port}"
+            ):
+                pytest.fail("Build started without a proxy")
+
+        task = asyncio.create_task(build())
+        if cancelled:
+            await asyncio.sleep(0.02)
+            task.cancel()
+        with pytest.raises(
+            asyncio.CancelledError if cancelled else TimeoutError
+        ) as error:
+            await asyncio.wait_for(task, 1)
+        if not cancelled:
+            assert "was not ready after 0.1s" in str(error.value)
+        assert "private-password" not in str(error.value) + caplog.text
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "invalid"])
+async def test_invalid_proxy_wait_timeout(monkeypatch, value):
+    monkeypatch.setenv("URSA_HARBOR_PROXY_WAIT_TIMEOUT", value)
+    with pytest.raises(ValueError, match="URSA_HARBOR_PROXY_WAIT_TIMEOUT"):
+        async with network_proxy.build_environment("socks5://127.0.0.1:1080"):
+            pytest.fail("Invalid deadline was accepted")
+
+
+async def test_build_loopback_services_bypass_socks(monkeypatch):
+    async def origin(request):
+        return web.Response(text="local service")
+
+    monkeypatch.setenv("NO_PROXY", "*")
+    async with (
+        upstream(origin) as url,
+        socks_server(reject=True) as (socks, calls),
+        network_proxy.build_environment(socks) as environment,
+    ):
+        # A real urllib subprocess honors the generated environment, like
+        # Turing's ChromeDriver client. The rejecting SOCKS server must not see it.
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import sys, urllib.request; print(urllib.request.urlopen(sys.argv[1]).read().decode())",
+            url,
+            env=environment,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(process.communicate(), 5)
+        assert process.returncode == 0, stderr.decode()
+        assert stdout.strip() == b"local service"
+        assert not any(calls)
+    assert os.environ["NO_PROXY"] == "*"
 
 
 async def test_ursa_host_download_and_wheel_build_use_socks(

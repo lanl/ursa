@@ -433,7 +433,20 @@ async def test_ursa_remaps_native_provider_urls_and_refreshes_each_proxy_phase(
     assert upload.await_count == 3
 
 
-async def test_install_layer_inherits_explicit_host_proxy(template, builder):
+async def test_install_layer_inherits_explicit_host_proxy(
+    template, builder, monkeypatch
+):
     template._upstream_proxy = "socks5h://127.0.0.1:1080"
+
+    async def ready():
+        assert not builder[0], "Installer started before the proxy was ready"
+
+    wait = AsyncMock(side_effect=ready)
+    monkeypatch.setattr(
+        agent_layers.network_proxy.SocksProxy, "wait_until_ready", wait
+    )
     await agent_layers.build_agent_layer(template, "goose")
+    wait.assert_awaited_once()
     assert builder[0][0]._upstream_proxy == template._upstream_proxy
+    await agent_layers.build_agent_layer(template, "goose")
+    wait.assert_awaited_once()  # Cached layers require no network.
