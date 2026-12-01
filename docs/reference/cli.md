@@ -50,9 +50,15 @@ Installation status is available for every installation method:
 ursa self status
 ```
 
-It reports the URSA version and the running Python version and executable.
+It reports the URSA version, the installation's repository, applied patches,
+and the running Python version and executable. Repository information comes
+from the uv receipt or installed package metadata; local Git checkouts report
+their origin. If the source is not recorded, it reports `unknown`.
 For uv tool installations, it also reports the selected URSA extras and any
-additional packages installed in the tool environment.
+additional packages installed in the tool environment. The `Patches` line
+follows `Additional packages` and lists filenames supplied to `self modify --patch`
+in application order, or `none`. Patch names remain available after the original
+files are removed and through later updates or changes to extras.
 
 Run the complete health check with:
 
@@ -69,16 +75,50 @@ ursa self update
 ```
 
 Use `modify` to change the recipe. Options can add extras or additional
-packages, select an exact release or Git ref, and clear the existing extras
-and additional packages:
+packages, select an exact release or Git ref, install from another Git
+repository, apply patches, and clear existing extras, additional packages, and
+patches:
 
 ```bash
 ursa self modify --extra dashboard
 ursa self modify --with some-package
 ursa self modify --version 1.2.3
 ursa self modify --ref main
+ursa self modify --git-repo https://github.com/your-org/ursa.git --ref my-branch
+ursa self modify --git-repo ../ursa --patch first.patch second.patch
+ursa self modify --patch fix.patch
+ursa self modify --patch *.patch
+ursa self modify --ref main --patch first.patch --patch second.patch
+ursa self modify --clean
 ursa self modify --clean --extra fm
 ```
+
+`--git-repo` accepts a Git URL (including SSH) or a local repository path.
+Without `--ref`, it selects that repository's default branch. With no repository
+override, Git operations use the installation's existing Git source, or URSA's
+upstream repository if it has none.
+
+`--patch` accepts ordinary diffs and `git format-patch` output, including a series
+in one file. Files are applied in the order supplied; glob patterns such as
+`*.patch` expand in filename order (including quoted patterns). To select the
+base automatically, include `base-commit` metadata with
+[`git format-patch --base=<commit>`](https://git-scm.com/docs/git-format-patch#_base_tree_information).
+Otherwise URSA tries the parent of the first format-patch commit if that commit
+is available in the repository. When neither is available (as with a plain
+diff), it uses the existing Git ref or the repository's default branch.
+`--ref` always overrides automatic selection. `--version` cannot be combined
+with `--git-repo` or `--patch`.
+
+Patches require Git and are applied to a separate checkout. URSA starts the
+installation only after every patch applies successfully. The patched checkout
+is retained in an `ursa-sources` directory beside the uv tool directory.
+Later `self update` and changes to extras or additional packages reuse that
+local source, retaining the patches. `--clean` clears existing extras,
+additional packages, and patches. Unless another source or patch set is selected,
+it reinstalls the same Git base revision without patches.
+Options supplied alongside `--clean` are then applied, so
+`--clean --patch new.patch` installs only the new patch set. To select a
+different unpatched source, use `--version`, `--ref`, or `--git-repo`.
 
 Run `ursa self modify --help` for the complete option list. For pip, Conda,
 and other installations, use the same package manager that installed URSA;

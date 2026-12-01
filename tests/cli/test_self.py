@@ -1,5 +1,9 @@
+import shutil
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
+from urllib.parse import unquote, urlsplit
+from urllib.request import url2pathname
 
 import pytest
 
@@ -95,6 +99,28 @@ def test_self_setup_launches_selected_action(monkeypatch):
             ["modify", "--clean", "--extra", "fm", "--with", "tox"],
             ["--with", "tox", "ursa-ai[fm] @ {source}"],
         ),
+        (
+            ["modify", "--git-repo", "https://example.test/fork.git"],
+            [
+                "--with",
+                "pytest>=8",
+                "ursa-ai[dashboard] @ git+https://example.test/fork.git",
+            ],
+        ),
+        (
+            [
+                "modify",
+                "--git-repo",
+                "git@example.test:fork.git",
+                "--ref",
+                "fix",
+            ],
+            [
+                "--with",
+                "pytest>=8",
+                "ursa-ai[dashboard] @ git+ssh://git@example.test/fork.git@fix",
+            ],
+        ),
     ],
 )
 def test_self_modify_commands_are_isolated(
@@ -174,3 +200,379 @@ def test_version_and_ref_requirements(monkeypatch, tmp_path):
     assert build_upgrade_requirement(git, ref="release") == (
         "ursa-ai @ git+https://example.test/ursa.git@release"
     )
+
+
+def _git(repository: Path, *args: str) -> str:
+    return subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repository),
+            "-c",
+            "user.name=URSA tests",
+            "-c",
+            "user.email=ursa@example.test",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+
+
+@pytest.fixture
+def patch_repository(tmp_path):
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    repository = tmp_path / "git repository"
+    repository.mkdir()
+    _git(repository, "init", "-b", "main")
+    _git(repository, "config", "core.autocrlf", "false")
+    (repository / "message.txt").write_text("original\n")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-m", "Base")
+    _git(repository, "tag", "base")
+    _git(repository, "checkout", "-b", "patches")
+    (repository / "message.txt").write_text("first\n")
+    _git(repository, "commit", "-am", "First patch")
+    _git(repository, "tag", "first")
+    (repository / "message.txt").write_text("second\n")
+    (repository / "new.txt").write_text("new file\n")
+    (repository / "binary.dat").write_bytes(bytes(range(256)))
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-m", "Second patch")
+    _git(repository, "checkout", "main")
+    (repository / "later.txt").write_text("not in patch base\n")
+    _git(repository, "add", ".")
+    _git(repository, "commit", "-m", "Later upstream change")
+    return repository
+
+
+def _checkout_from_requirement(requirement: str) -> Path:
+    url = requirement.partition(" @ ")[2]
+    assert url.startswith("file://")
+    return Path(url2pathname(unquote(urlsplit(url).path)))
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["base-metadata", "commit-header", "diff", "explicit-ref", "mbox", "glob"],
+)
+def test_patch_checkout_uses_base_and_applies_in_order(
+    isolated_uv_tool, patch_repository, tmp_path, monkeypatch, capsys, kind
+):
+    repository = patch_repository
+    arguments = ["--git-repo", str(repository)]
+    if kind == "mbox":
+        contents = [
+            _git(
+                repository,
+                "format-patch",
+                "--stdout",
+                "--base=base",
+                "base..patches",
+            )
+        ]
+    elif kind in {"base-metadata", "commit-header"}:
+        base_option = ["--base=base"] if kind == "base-metadata" else []
+        contents = [
+            _git(
+                repository,
+                "format-patch",
+                "--stdout",
+                *base_option,
+                "base..first",
+            ),
+            _git(repository, "format-patch", "--stdout", "first..patches"),
+        ]
+        if kind == "base-metadata":
+            # Explicit base metadata also works for unpublished patch commits.
+            contents[0] = contents[0].replace(
+                _git(repository, "rev-parse", "first").strip(), "a" * 40
+            )
+    else:
+        contents = [
+            _git(repository, "diff", "--binary", "base", "first"),
+            _git(repository, "diff", "--binary", "first", "patches"),
+        ]
+        if kind == "explicit-ref":
+            arguments += ["--ref", "base"]
+    paths = []
+    for index, content in enumerate(contents):
+        path = tmp_path / f"patch {index}.patch"
+        path.write_bytes(content.encode())
+        paths.append(str(path))
+    # Cover both --patch a b and --patch a --patch b.
+    if kind == "glob":
+        arguments += ["--patch", str(tmp_path / "*.patch")]
+    elif kind == "commit-header":
+        for path in paths:
+            arguments += ["--patch", path]
+    else:
+        arguments += ["--patch", *paths]
+
+    with pytest.raises(SystemExit, match="0"):
+        main(["self", "modify", *arguments, "--extra", "fm", "--with", "tox"])
+
+    argv = isolated_uv_tool["execv"].call_args.args[1]
+    assert argv[-5:-1] == ["--with", "pytest>=8", "--with", "tox"]
+    assert argv[-1].startswith("ursa-ai[dashboard,fm] @ ")
+    checkout = _checkout_from_requirement(argv[-1])
+    assert (checkout / "message.txt").read_text() == "second\n"
+    assert (checkout / "new.txt").read_text() == "new file\n"
+    assert (checkout / "binary.dat").read_bytes() == bytes(range(256))
+    expected_ref = "main" if kind in {"diff", "glob"} else "base"
+    assert _git(checkout, "rev-parse", "HEAD") == _git(
+        repository, "rev-parse", expected_ref
+    )
+    assert _git(checkout, "ls-files", "new.txt").strip() == "new.txt"
+    assert (repository / "message.txt").read_text() == "original\n"
+    assert not (repository / "new.txt").exists()
+    assert not _git(repository, "status", "--porcelain")
+    assert checkout.is_relative_to(
+        isolated_uv_tool["receipt"].parent.parent.with_name("ursa-sources")
+    )
+    assert not checkout.is_relative_to(
+        isolated_uv_tool["receipt"].parent.parent
+    )
+    # uv's subsequent local-source receipt must retain the prepared checkout.
+    receipt = _receipt(
+        tmp_path / "patched.toml",
+        f'{{ name = "ursa-ai", directory = "{checkout.as_posix()}" }}',
+    )
+    assert (
+        build_upgrade_requirement(receipt, extras=["fm"])
+        == f"ursa-ai[fm] @ {checkout.as_uri()}"
+    )
+    assert (
+        build_upgrade_requirement(receipt, ref="main")
+        == f"ursa-ai @ git+{repository.as_uri()}@main"
+    )
+    monkeypatch.setattr("ursa.cli.self._running_uv_receipt", lambda: receipt)
+    main(["self", "status"])
+    names = ", ".join(Path(path).name for path in paths)
+    assert capsys.readouterr().out.splitlines()[-1] == f"Patches: {names}"
+
+
+@pytest.mark.parametrize("replace_patches", [False, True])
+def test_clean_drops_old_patches_and_keeps_explicit_additions(
+    isolated_uv_tool, patch_repository, tmp_path, replace_patches
+):
+    patch = tmp_path / "old.patch"
+    patch.write_text(_git(patch_repository, "diff", "base", "first"))
+    receipt = isolated_uv_tool["receipt"]
+    old_checkout = _checkout_from_requirement(
+        build_upgrade_requirement(
+            receipt, git_repo=str(patch_repository), ref="base", patches=[patch]
+        )
+    )
+    _receipt(
+        receipt,
+        f'{{ name = "ursa-ai", extras = ["dashboard"], '
+        f'directory = "{old_checkout.as_posix()}" }}, '
+        '{ name = "pytest", specifier = ">=8" }',
+    )
+    arguments = ["self", "modify", "--clean", "--extra", "fm", "--with", "tox"]
+    if replace_patches:
+        replacement = tmp_path / "new.patch"
+        replacement.write_text(
+            _git(patch_repository, "diff", "--binary", "base", "patches")
+        )
+        arguments += ["--patch", str(replacement), "--ref", "base"]
+
+    with pytest.raises(SystemExit, match="0"):
+        main(arguments)
+
+    argv = isolated_uv_tool["execv"].call_args.args[1]
+    assert argv[-3:-1] == ["--with", "tox"]
+    assert "pytest>=8" not in argv
+    if replace_patches:
+        assert argv[-1].startswith("ursa-ai[fm] @ ")
+        new_checkout = _checkout_from_requirement(argv[-1])
+        assert new_checkout != old_checkout
+        assert (new_checkout / "message.txt").read_text() == "second\n"
+    else:
+        base = _git(patch_repository, "rev-parse", "base").strip()
+        assert (
+            argv[-1] == f"ursa-ai[fm] @ git+{patch_repository.as_uri()}@{base}"
+        )
+    # Preparing the clean install must leave the old source intact.
+    assert (old_checkout / "message.txt").read_text() == "first\n"
+
+
+@pytest.mark.parametrize("source", ["upstream", "receipt"])
+def test_patch_without_git_repo_uses_existing_source(
+    isolated_uv_tool, patch_repository, monkeypatch, tmp_path, source
+):
+    if source == "receipt":
+        _receipt(
+            isolated_uv_tool["receipt"],
+            f'{{ name = "ursa-ai", git = "{patch_repository.as_uri()}?rev=base" }}',
+        )
+    else:
+        monkeypatch.setattr(
+            "ursa.cli.self.get_package_repository",
+            lambda: patch_repository.as_uri(),
+        )
+    patch = tmp_path / "change.patch"
+    patch.write_text(_git(patch_repository, "diff", "base", "first"))
+
+    with pytest.raises(SystemExit, match="0"):
+        main(["self", "modify", "--patch", str(patch)])
+
+    checkout = _checkout_from_requirement(
+        isolated_uv_tool["execv"].call_args.args[1][-1]
+    )
+    assert (checkout / "message.txt").read_text() == "first\n"
+    assert (checkout / "later.txt").exists() == (source == "upstream")
+
+
+def test_explicit_ref_overrides_patch_base(
+    isolated_uv_tool, patch_repository, tmp_path
+):
+    patch = tmp_path / "change.patch"
+    patch.write_text(
+        _git(
+            patch_repository,
+            "format-patch",
+            "--stdout",
+            "--base=base",
+            "base..first",
+        )
+    )
+    requirement = build_upgrade_requirement(
+        isolated_uv_tool["receipt"],
+        git_repo=str(patch_repository),
+        ref="main",
+        patches=[patch],
+    )
+    checkout = _checkout_from_requirement(requirement)
+    assert (checkout / "later.txt").exists()
+    assert (checkout / "message.txt").read_text() == "first\n"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "conflict",
+        "invalid-patch",
+        "missing-ref",
+        "missing-repo",
+        "different-bases",
+    ],
+)
+def test_patch_failure_does_not_replace_installation(
+    isolated_uv_tool, patch_repository, tmp_path, failure
+):
+    patch = tmp_path / "change.patch"
+    patch.write_text(_git(patch_repository, "diff", "first", "patches"))
+    arguments = ["--git-repo", str(patch_repository), "--patch", str(patch)]
+    if failure == "invalid-patch":
+        patch.write_text("not a patch\n")
+    elif failure == "missing-ref":
+        arguments += ["--ref", "missing"]
+    elif failure == "missing-repo":
+        arguments[1] = str(tmp_path / "missing")
+    elif failure == "different-bases":
+        patch.write_text(f"base-commit: {'a' * 40}\nbase-commit: {'b' * 40}\n")
+    receipt_before = isolated_uv_tool["receipt"].read_bytes()
+
+    with pytest.raises(SystemExit, match="Cannot update:"):
+        main(["self", "modify", *arguments])
+
+    isolated_uv_tool["execv"].assert_not_called()
+    assert isolated_uv_tool["receipt"].read_bytes() == receipt_before
+    sources = isolated_uv_tool["receipt"].parent.parent.with_name(
+        "ursa-sources"
+    )
+    assert not sources.exists() or not list(sources.iterdir())
+    assert not _git(patch_repository, "status", "--porcelain")
+
+
+@pytest.mark.parametrize("option", ["--git-repo", "--patch"])
+def test_version_rejects_git_options(isolated_uv_tool, option):
+    with pytest.raises(SystemExit, match="--version cannot be combined"):
+        main(["self", "modify", "--version", "1.2.3", option, "some-path"])
+    isolated_uv_tool["execv"].assert_not_called()
+
+
+@pytest.mark.parametrize("option", ["--git-repo", "--ref"])
+def test_empty_git_options_are_rejected(isolated_uv_tool, option):
+    with pytest.raises(SystemExit, match="cannot be empty"):
+        main(["self", "modify", option, ""])
+    isolated_uv_tool["execv"].assert_not_called()
+
+
+def test_missing_patch_is_rejected(isolated_uv_tool, tmp_path):
+    with pytest.raises(SystemExit, match="cannot read patch"):
+        main(["self", "modify", "--patch", str(tmp_path / "missing.patch")])
+    isolated_uv_tool["execv"].assert_not_called()
+
+
+def test_git_repo_accepts_relative_paths(
+    isolated_uv_tool, patch_repository, monkeypatch
+):
+    monkeypatch.chdir(patch_repository.parent)
+    requirement = build_upgrade_requirement(
+        isolated_uv_tool["receipt"], git_repo=patch_repository.name, ref="main"
+    )
+    assert (
+        requirement
+        == f"ursa-ai[dashboard] @ git+{patch_repository.as_uri()}@main"
+    )
+
+
+@pytest.mark.parametrize(
+    ("requirement", "options", "expected"),
+    [
+        ('{ name = "ursa-ai" }', "", "https://pypi.org/simple"),
+        (
+            '{ name = "ursa-ai" }',
+            '[tool.options]\nindex-url = "https://packages.example.test/simple"\n',
+            "https://packages.example.test/simple",
+        ),
+        (
+            '{ name = "ursa-ai", git = "https://example.test/fork.git?rev=main" }',
+            "",
+            "https://example.test/fork.git",
+        ),
+    ],
+)
+def test_status_reports_recorded_repository(
+    isolated_uv_tool, monkeypatch, capsys, requirement, options, expected
+):
+    receipt = _receipt(isolated_uv_tool["receipt"], requirement)
+    with receipt.open("a") as stream:
+        stream.write(options)
+    monkeypatch.setattr("ursa.cli.self._running_uv_receipt", lambda: receipt)
+    main(["self", "status"])
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("Version: ")
+    assert lines[1] == f"Repository: {expected}"
+    assert lines[-1] == "Patches: none"
+
+
+@pytest.mark.parametrize(
+    ("direct_url", "expected"),
+    [
+        (
+            '{"url": "https://example.test/fork.git", "vcs_info": {"vcs": "git"}}',
+            "https://example.test/fork.git",
+        ),
+        (None, "unknown"),
+        ("invalid json", "unknown"),
+    ],
+)
+def test_status_without_uv_uses_available_metadata(
+    monkeypatch, capsys, direct_url, expected
+):
+    from ursa.cli.self import show_status
+
+    monkeypatch.setattr("ursa.cli.self._running_uv_receipt", lambda: None)
+    installed = MagicMock()
+    installed.read_text.return_value = direct_url
+    monkeypatch.setattr("ursa.cli.self.distribution", lambda name: installed)
+    show_status()
+    assert f"Repository: {expected}\n" in capsys.readouterr().out

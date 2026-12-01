@@ -2,18 +2,25 @@
 
 from __future__ import annotations
 
+import glob
+import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 from argparse import SUPPRESS
-from importlib.metadata import PackageNotFoundError, metadata
+from importlib.metadata import PackageNotFoundError, distribution, metadata
 from importlib.metadata import version as package_version
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 TOOL_PACKAGE = "ursa-ai"
 DEFAULT_GIT_REPOSITORY = "https://github.com/lanl/ursa"
+_PATCH_MANIFEST = "ursa-patches.json"
 _INVALID_RECEIPT = "Cannot update: uv's URSA installation receipt is invalid."
 _NOT_UV_TOOL = (
     "Cannot update: this copy of URSA was not installed with `uv tool install`.\n"
@@ -95,18 +102,47 @@ def add_self_subcommands(subparsers) -> None:
     _command(
         commands,
         "update",
-        "Update URSA while preserving its recipe",
+        "Update URSA while preserving its recipe. Use `ursa self modify` to change the recipe.",
         upgrade,
     )
     modify = _command(
         commands, "modify", "Modify the URSA installation", upgrade
     )
-    modify.add_argument("--extra", dest="extras", action="append")
-    modify.add_argument("--with", dest="with_packages", action="append")
-    modify.add_argument("--clean", action="store_true")
+    modify.add_argument(
+        "--extra",
+        dest="extras",
+        action="extend",
+        nargs="+",
+        help="Install optional ursa-ai extras.",
+    )
+    modify.add_argument(
+        "--with",
+        dest="with_packages",
+        action="append",
+        help="Install additional third-party packages with URSA",
+    )
+    modify.add_argument(
+        "--clean",
+        action="store_true",
+        help="Drop existing extras, additional packages, and applied patches",
+    )
     source = modify.add_mutually_exclusive_group()
     source.add_argument("--version", help="Install an exact registry version")
     source.add_argument("--ref", help="Install a Git branch, tag, or commit")
+    modify.add_argument(
+        "--git-repo",
+        help="Git repository URL or local path (overrides upstream)",
+    )
+    modify.add_argument(
+        "--patch",
+        dest="patches",
+        nargs="+",
+        action="extend",
+        help=(
+            "Apply patch files or globs in order (repeatable). Infer the base from patch "
+            "metadata when possible; --ref overrides the inferred base."
+        ),
+    )
 
 
 def _setup(
@@ -215,22 +251,105 @@ def _format_requirement(requirement: dict) -> str:
     return name + _source(requirement)
 
 
+def _checkout_repository(path: Path) -> str | None:
+    """Read a local checkout's origin without contacting the remote."""
+    if not (path / ".git").exists():
+        return None
+    try:
+        result = subprocess.run(
+            ["git", "remote", "get-url", "origin"],
+            cwd=path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode:
+        return None
+    return result.stdout.strip() or None
+
+
+def _installed_repository(receipt: Path | None) -> str:
+    """Report recorded sources, without guessing from project homepage URLs."""
+    if receipt is not None:
+        package, _ = _read_receipt(receipt)
+        if git := package.get("git"):
+            return git.partition("?rev=")[0]
+        if path := package.get("directory") or package.get("path"):
+            return _checkout_repository(Path(path)) or "unknown (local source)"
+        if url := package.get("url"):
+            return url
+        with receipt.open("rb") as stream:
+            options = tomllib.load(stream)["tool"].get("options", {})
+        indexes = options.get("index", [])
+        if (
+            len(indexes) == 1
+            and indexes[0].get("default")
+            and not any(
+                options.get(key)
+                for key in ("index-url", "extra-index-url", "find-links")
+            )
+        ):
+            return indexes[0]["url"]
+        if (
+            indexes
+            or options.get("extra-index-url")
+            or options.get("find-links")
+        ):
+            return "unknown (multiple package sources)"
+        return options.get("index-url") or "https://pypi.org/simple"
+    try:
+        direct = json.loads(
+            distribution(TOOL_PACKAGE).read_text("direct_url.json") or "{}"
+        )
+        url = direct.get("url")
+        if url and "dir_info" in direct:
+            path = Path(url2pathname(urlsplit(url).path))
+            return _checkout_repository(path) or "unknown (local source)"
+        return url or "unknown"
+    except (PackageNotFoundError, OSError, ValueError, AttributeError):
+        return "unknown"
+
+
+def _installed_patches(receipt: Path | None) -> str:
+    if receipt is None:
+        return "unavailable (not a uv tool installation)"
+    package, _ = _read_receipt(receipt)
+    if not (directory := package.get("directory")):
+        return "none"
+    try:
+        manifest = Path(directory) / ".git" / _PATCH_MANIFEST
+        patches = json.loads(manifest.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return "none"
+    except (OSError, ValueError):
+        return "unknown"
+    if not isinstance(patches, list) or any(
+        not isinstance(patch, str) or not patch for patch in patches
+    ):
+        return "unknown"
+    return ", ".join(patches) if patches else "none"
+
+
 def show_status() -> None:
     try:
         installed = package_version(TOOL_PACKAGE)
     except PackageNotFoundError:
         installed = "unknown"
     print(f"Version: {installed}")  # noqa: T201
+    receipt = _running_uv_receipt()
+    print(f"Repository: {_installed_repository(receipt)}")  # noqa: T201
     print(  # noqa: T201
         f"Python: {sys.version.split()[0]} ({sys.implementation.name})"
     )
     print(f"Python path: {Path(sys.executable).resolve()}")  # noqa: T201
     print(f"Platform: {sys.platform}")  # noqa: T201
-    receipt = _running_uv_receipt()
     if receipt is None:
         unavailable = "unavailable (not a uv tool installation)"
         print(f"Extras: {unavailable}")  # noqa: T201
         print(f"Additional packages: {unavailable}")  # noqa: T201
+        print(f"Patches: {unavailable}")  # noqa: T201
         return
     package, requirements = _read_receipt(receipt)
     extras = package.get("extras", [])
@@ -242,6 +361,7 @@ def show_status() -> None:
     print(f"Extras: {', '.join(extras) if extras else 'none'}")  # noqa: T201
     value = ", ".join(additional) if additional else "none"
     print(f"Additional packages: {value}")  # noqa: T201
+    print(f"Patches: {_installed_patches(receipt)}")  # noqa: T201
 
 
 def _merge(
@@ -277,27 +397,220 @@ def get_package_repository() -> str:
     )
 
 
+def _git_repository(original: dict, override: str | None) -> str:
+    repository = override if override is not None else original.get("git")
+    if repository is None:
+        if path := original.get("directory"):
+            repository = _checkout_repository(Path(path))
+        repository = repository or get_package_repository()
+    repository = repository.removeprefix("git+").partition("?rev=")[0]
+    if not repository.strip():
+        raise SystemExit("Cannot update: git repository cannot be empty.")
+    path = Path(repository).expanduser()
+    if path.is_dir() or path.is_absolute() or repository.startswith((".", "~")):
+        return path.resolve().as_uri()
+    if "://" not in repository and ":" in repository:
+        # Accept Git's scp-style SSH spelling as well as URL requirements.
+        return "ssh://" + repository.replace(":", "/", 1)
+    return repository
+
+
+def _git(
+    *args: str, cwd: Path, check: bool = True
+) -> subprocess.CompletedProcess:
+    try:
+        result = subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, check=False
+        )
+    except OSError as exc:
+        raise SystemExit(
+            f"Cannot update: Git could not be started: {exc}"
+        ) from None
+    if check and result.returncode:
+        raise SystemExit(
+            f"Cannot update: git {args[0]} failed.\n{result.stderr.strip()}"
+        )
+    return result
+
+
+def _resolve_git_ref(checkout: Path, ref: str) -> str | None:
+    for candidate in (ref, f"refs/remotes/origin/{ref}"):
+        result = _git(
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            f"{candidate}^{{commit}}",
+            cwd=checkout,
+            check=False,
+        )
+        if result.returncode == 0:
+            return result.stdout.strip()
+    # A patch may name a commit reachable only through a pull request ref.
+    result = _git("fetch", "--", "origin", ref, cwd=checkout, check=False)
+    if result.returncode == 0:
+        return _git(
+            "rev-parse", "FETCH_HEAD^{commit}", cwd=checkout
+        ).stdout.strip()
+    return None
+
+
+def _patched_checkout(
+    receipt: Path,
+    original: dict,
+    patches: list[str | Path],
+    *,
+    ref: str | None,
+    git_repo: str | None,
+) -> Path:
+    """Keep the patched source outside the tool environment uv will replace."""
+    paths = []
+    for value in patches:
+        path = Path(value).expanduser()
+        matches = sorted(glob.glob(str(path))) if not path.exists() else []
+        paths.extend(Path(match).resolve() for match in matches or [path])
+    bases: set[str] = set()
+    first_commit = None
+    for path in paths:
+        try:
+            content = path.read_bytes()
+        except OSError as exc:
+            raise SystemExit(
+                f"Cannot update: cannot read patch {path}: {exc}"
+            ) from None
+        bases.update(
+            match.decode("ascii")
+            for match in re.findall(
+                rb"^base-commit: ([0-9a-f]{40}|[0-9a-f]{64})\r?$",
+                content,
+                re.MULTILINE,
+            )
+        )
+        if first_commit is None and (
+            match := re.search(
+                rb"^From ([0-9a-f]{40}|[0-9a-f]{64}) Mon Sep 17 00:00:00 2001\r?$",
+                content,
+                re.MULTILINE,
+            )
+        ):
+            first_commit = match[1].decode("ascii")
+    if ref is None and len(bases) > 1:
+        raise SystemExit(
+            "Cannot update: patches specify different base commits. "
+            "Select a base with --ref."
+        )
+
+    repository = _git_repository(original, git_repo)
+    checkout = None
+    try:
+        sources = receipt.parent.parent.with_name("ursa-sources")
+        sources.mkdir(parents=True, exist_ok=True)
+        checkout = Path(tempfile.mkdtemp(prefix="checkout-", dir=sources))
+        _git(
+            "clone",
+            "--no-checkout",
+            "--",
+            repository,
+            str(checkout),
+            cwd=sources,
+        )
+        selected_ref = ref or next(iter(bases), None)
+        if selected_ref is None and first_commit and int(first_commit, 16):
+            if commit := _resolve_git_ref(checkout, first_commit):
+                parent = _git(
+                    "rev-parse",
+                    "--verify",
+                    f"{commit}^",
+                    cwd=checkout,
+                    check=False,
+                )
+                if parent.returncode == 0:
+                    selected_ref = parent.stdout.strip()
+        if selected_ref is None and git_repo is None:
+            selected_ref = original.get("git", "").partition("?rev=")[
+                2
+            ] or next(
+                filter(None, map(original.get, ("branch", "tag", "rev"))), None
+            )
+        selected_ref = selected_ref or "HEAD"
+        commit = _resolve_git_ref(checkout, selected_ref)
+        if commit is None:
+            raise SystemExit(
+                f"Cannot update: Git ref {selected_ref!r} was not found in {repository}. "
+                "Select a base with --ref."
+            )
+        _git("checkout", "--detach", commit, cwd=checkout)
+        for path in paths:
+            result = _git(
+                "apply", "--index", "--", str(path), cwd=checkout, check=False
+            )
+            if result.returncode:
+                raise SystemExit(
+                    f"Cannot update: patch {path} could not be applied to {selected_ref}.\n"
+                    f"{result.stderr.strip()}\nSelect the patch's base with --ref."
+                )
+        (checkout / ".git" / _PATCH_MANIFEST).write_text(
+            json.dumps([path.name for path in paths]), encoding="utf-8"
+        )
+    except OSError as exc:
+        if checkout is not None:
+            shutil.rmtree(checkout, ignore_errors=True)
+        raise SystemExit(
+            f"Cannot update: cannot prepare patched checkout: {exc}"
+        ) from None
+    except BaseException:
+        if checkout is not None:
+            shutil.rmtree(checkout, ignore_errors=True)
+        raise
+    print(f"Patched URSA checkout: {checkout} (base {commit})", file=sys.stderr)  # noqa: T201
+    return checkout
+
+
 def build_upgrade_requirement(
     receipt: Path,
     *,
     extras: list[str] | None = None,
     version: str | None = None,
     ref: str | None = None,
+    git_repo: str | None = None,
+    patches: list[str | Path] | None = None,
+    clean: bool = False,
 ) -> str:
     original, _ = _read_receipt(receipt)
     selected = original.get("extras", []) if extras is None else extras
     name = TOOL_PACKAGE + (f"[{','.join(selected)}]" if selected else "")
+    if version is not None and (
+        ref is not None or git_repo is not None or patches
+    ):
+        raise SystemExit(
+            "Cannot update: --version cannot be combined with --ref, --git-repo, or --patch."
+        )
+    if ref is not None and not ref.strip():
+        raise SystemExit("Cannot update: ref cannot be empty.")
     if version is not None:
         if not version.strip():
             raise SystemExit("Cannot update: version cannot be empty.")
         return f"{name}=={version}"
-    if ref is not None:
-        if not ref.strip():
-            raise SystemExit("Cannot update: ref cannot be empty.")
-        repository = (
-            original.get("git") or get_package_repository()
-        ).partition("?rev=")[0]
-        return f"{name} @ git+{repository}@{ref}"
+    if patches:
+        checkout = _patched_checkout(
+            receipt, original, patches, ref=ref, git_repo=git_repo
+        )
+        return f"{name} @ {checkout.as_uri()}"
+    if clean and ref is None and git_repo is None:
+        directory = original.get("directory")
+        if directory and (Path(directory) / ".git" / _PATCH_MANIFEST).is_file():
+            checkout = Path(directory)
+            git_repo = _checkout_repository(checkout)
+            if git_repo is None:
+                raise SystemExit(
+                    "Cannot update: the patched checkout's Git origin is unavailable. "
+                    "Select an unpatched source with --git-repo or --version."
+                )
+            ref = _git(
+                "rev-parse", "--verify", "HEAD^{commit}", cwd=checkout
+            ).stdout.strip()
+    if ref is not None or git_repo is not None:
+        repository = _git_repository(original, git_repo)
+        return f"{name} @ git+{repository}{f'@{ref}' if ref else ''}"
     return name + _source(original)
 
 
@@ -321,12 +634,15 @@ def upgrade(
     with_packages: list[str] | None = None,
     version: str | None = None,
     ref: str | None = None,
+    git_repo: str | None = None,
+    patches: list[str | Path] | None = None,
     clean: bool = False,
 ) -> None:
     """Replace the running process with uv update or install."""
     uv, receipt = _uv_install()
     changed = clean or any(
-        value is not None for value in (extras, with_packages, version, ref)
+        value is not None
+        for value in (extras, with_packages, version, ref, git_repo, patches)
     )
     if changed:
         original, requirements = _read_receipt(receipt)
@@ -345,6 +661,9 @@ def upgrade(
             extras=selected,
             version=version,
             ref=ref,
+            git_repo=git_repo,
+            patches=patches,
+            clean=clean,
         )
         argv = _uv_argv(
             uv,
