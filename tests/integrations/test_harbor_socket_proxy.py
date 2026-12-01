@@ -772,7 +772,7 @@ async def test_ursa_host_download_and_wheel_build_use_socks(
             return download(
                 method,
                 url.replace(
-                    "https://releases.astral.sh",
+                    "https://github.com",
                     f"http://uv.only-at-proxy.invalid:{port}",
                 ),
                 **kwargs,

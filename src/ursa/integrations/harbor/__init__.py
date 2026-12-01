@@ -798,7 +798,7 @@ class UrsaHarborAgent(BaseInstalledAgent):
                 )
         archive_name = f"uv-{architecture}-unknown-linux-musl.tar.gz"
         url = (
-            "https://releases.astral.sh/github/uv/releases/download/"
+            "https://github.com/astral-sh/uv/releases/download/"
             f"{cls._UV_VERSION}/{archive_name}"
         )
         download = partial(
