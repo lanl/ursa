@@ -2227,6 +2227,24 @@ OSTIAgent.</p>
 <td>Maximum number of arXiv results to acquire.</td>
 </tr>
 <tr>
+<td><code>fetch_k</code></td>
+<td><code>int \| None</code></td>
+<td><code>None</code></td>
+<td>Candidates to fetch from arXiv before reranking down to <code>max_results</code>. Defaults to <code>max_results</code>, or <code>10</code> when <code>rerank</code> is set.</td>
+</tr>
+<tr>
+<td><code>rerank</code></td>
+<td><code>None \| "fast" \| "embedding" \| "llm"</code></td>
+<td><code>None</code></td>
+<td>Rerank candidates by title+abstract relevance to <code>context</code>. <code>"fast"</code>: local BM25-style keyword scoring, no model calls. <code>"embedding"</code>: cosine similarity using <code>rerank_embedding</code> (or <code>rag_embedding</code> if that is unset); one of them is required. <code>"llm"</code>: one LLM call ranks the abstracts. Any reranking failure falls back to arXiv's order.</td>
+</tr>
+<tr>
+<td><code>rerank_embedding</code></td>
+<td>optional embedding object</td>
+<td><code>None</code></td>
+<td>Embedding used only for <code>rerank="embedding"</code>. Unlike <code>rag_embedding</code>, it does not switch summarization to the RAG path. The TUI sets it automatically from <code>emb_model</code>.</td>
+</tr>
+<tr>
 <td><code>download</code></td>
 <td><code>bool</code></td>
 <td><code>True</code></td>
