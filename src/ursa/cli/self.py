@@ -21,6 +21,7 @@ from urllib.request import url2pathname
 TOOL_PACKAGE = "ursa-ai"
 DEFAULT_GIT_REPOSITORY = "https://github.com/lanl/ursa"
 _PATCH_MANIFEST = "ursa-patches.json"
+_SOURCE_REF = "ursa-source-ref"
 _INVALID_RECEIPT = "Cannot update: uv's URSA installation receipt is invalid."
 _NOT_UV_TOOL = (
     "Cannot update: this copy of URSA was not installed with `uv tool install`.\n"
@@ -398,20 +399,15 @@ def get_package_repository() -> str:
 
 
 def _git_repository(original: dict, override: str | None) -> str:
-    repository = override if override is not None else original.get("git")
+    repository = override
+    if repository is None and original.get("git"):
+        repository = original["git"].partition("?rev=")[0]
     if repository is None:
         if path := original.get("directory"):
             repository = _checkout_repository(Path(path))
         repository = repository or get_package_repository()
-    repository = repository.removeprefix("git+").partition("?rev=")[0]
     if not repository.strip():
         raise SystemExit("Cannot update: git repository cannot be empty.")
-    path = Path(repository).expanduser()
-    if path.is_dir() or path.is_absolute() or repository.startswith((".", "~")):
-        return path.resolve().as_uri()
-    if "://" not in repository and ":" in repository:
-        # Accept Git's scp-style SSH spelling as well as URL requirements.
-        return "ssh://" + repository.replace(":", "/", 1)
     return repository
 
 
@@ -454,7 +450,18 @@ def _resolve_git_ref(checkout: Path, ref: str) -> str | None:
     return None
 
 
-def _patched_checkout(
+def _checkout_ref(requirement: dict) -> str | None:
+    if directory := requirement.get("directory"):
+        try:
+            return (Path(directory) / ".git" / _SOURCE_REF).read_text(
+                encoding="utf-8"
+            ).strip() or None
+        except (OSError, UnicodeError):
+            pass
+    return None
+
+
+def _git_checkout(
     receipt: Path,
     original: dict,
     patches: list[str | Path],
@@ -462,7 +469,7 @@ def _patched_checkout(
     ref: str | None,
     git_repo: str | None,
 ) -> Path:
-    """Keep the patched source outside the tool environment uv will replace."""
+    """Let Git prepare a source outside the tool environment uv will replace."""
     paths = []
     for value in patches:
         path = Path(value).expanduser()
@@ -511,7 +518,7 @@ def _patched_checkout(
             "--",
             repository,
             str(checkout),
-            cwd=sources,
+            cwd=Path.cwd(),
         )
         selected_ref = ref or next(iter(bases), None)
         if selected_ref is None and first_commit and int(first_commit, 16):
@@ -526,10 +533,13 @@ def _patched_checkout(
                 if parent.returncode == 0:
                     selected_ref = parent.stdout.strip()
         if selected_ref is None and git_repo is None:
-            selected_ref = original.get("git", "").partition("?rev=")[
-                2
-            ] or next(
-                filter(None, map(original.get, ("branch", "tag", "rev"))), None
+            selected_ref = (
+                original.get("git", "").partition("?rev=")[2]
+                or next(
+                    filter(None, map(original.get, ("branch", "tag", "rev"))),
+                    None,
+                )
+                or _checkout_ref(original)
             )
         selected_ref = selected_ref or "HEAD"
         commit = _resolve_git_ref(checkout, selected_ref)
@@ -548,20 +558,24 @@ def _patched_checkout(
                     f"Cannot update: patch {path} could not be applied to {selected_ref}.\n"
                     f"{result.stderr.strip()}\nSelect the patch's base with --ref."
                 )
-        (checkout / ".git" / _PATCH_MANIFEST).write_text(
-            json.dumps([path.name for path in paths]), encoding="utf-8"
+        (checkout / ".git" / _SOURCE_REF).write_text(
+            selected_ref, encoding="utf-8"
         )
+        if paths:
+            (checkout / ".git" / _PATCH_MANIFEST).write_text(
+                json.dumps([path.name for path in paths]), encoding="utf-8"
+            )
     except OSError as exc:
         if checkout is not None:
             shutil.rmtree(checkout, ignore_errors=True)
         raise SystemExit(
-            f"Cannot update: cannot prepare patched checkout: {exc}"
+            f"Cannot update: cannot prepare Git checkout: {exc}"
         ) from None
     except BaseException:
         if checkout is not None:
             shutil.rmtree(checkout, ignore_errors=True)
         raise
-    print(f"Patched URSA checkout: {checkout} (base {commit})", file=sys.stderr)  # noqa: T201
+    print(f"URSA checkout: {checkout} (base {commit})", file=sys.stderr)  # noqa: T201
     return checkout
 
 
@@ -590,12 +604,7 @@ def build_upgrade_requirement(
         if not version.strip():
             raise SystemExit("Cannot update: version cannot be empty.")
         return f"{name}=={version}"
-    if patches:
-        checkout = _patched_checkout(
-            receipt, original, patches, ref=ref, git_repo=git_repo
-        )
-        return f"{name} @ {checkout.as_uri()}"
-    if clean and ref is None and git_repo is None:
+    if clean and not patches and ref is None and git_repo is None:
         directory = original.get("directory")
         if directory and (Path(directory) / ".git" / _PATCH_MANIFEST).is_file():
             checkout = Path(directory)
@@ -608,9 +617,11 @@ def build_upgrade_requirement(
             ref = _git(
                 "rev-parse", "--verify", "HEAD^{commit}", cwd=checkout
             ).stdout.strip()
-    if ref is not None or git_repo is not None:
-        repository = _git_repository(original, git_repo)
-        return f"{name} @ git+{repository}{f'@{ref}' if ref else ''}"
+    if patches or ref is not None or git_repo is not None:
+        checkout = _git_checkout(
+            receipt, original, patches or [], ref=ref, git_repo=git_repo
+        )
+        return f"{name} @ {checkout.as_uri()}"
     return name + _source(original)
 
 
@@ -644,8 +655,12 @@ def upgrade(
         value is not None
         for value in (extras, with_packages, version, ref, git_repo, patches)
     )
+    original, requirements = _read_receipt(receipt)
+    if not changed and (directory := original.get("directory")):
+        if not (Path(directory) / ".git" / _PATCH_MANIFEST).exists():
+            ref = _checkout_ref(original)
+            changed = ref is not None
     if changed:
-        original, requirements = _read_receipt(receipt)
         selected = _merge(original.get("extras", []), extras, clean)
         packages = _merge(
             [

@@ -82,7 +82,7 @@ def test_self_setup_launches_selected_action(monkeypatch):
             [
                 "--with",
                 "pytest>=8",
-                "ursa-ai[dashboard] @ git+https://example.test/ursa.git@main",
+                "ursa-ai[dashboard] @ {source}",
             ],
         ),
         (
@@ -104,7 +104,7 @@ def test_self_setup_launches_selected_action(monkeypatch):
             [
                 "--with",
                 "pytest>=8",
-                "ursa-ai[dashboard] @ git+https://example.test/fork.git",
+                "ursa-ai[dashboard] @ {source}",
             ],
         ),
         (
@@ -118,14 +118,18 @@ def test_self_setup_launches_selected_action(monkeypatch):
             [
                 "--with",
                 "pytest>=8",
-                "ursa-ai[dashboard] @ git+ssh://git@example.test/fork.git@fix",
+                "ursa-ai[dashboard] @ {source}",
             ],
         ),
     ],
 )
 def test_self_modify_commands_are_isolated(
-    isolated_uv_tool, arguments, expected_tail
+    isolated_uv_tool, monkeypatch, arguments, expected_tail
 ):
+    monkeypatch.setattr(
+        "ursa.cli.self._git_checkout",
+        MagicMock(return_value=isolated_uv_tool["source"]),
+    )
     source_uri = isolated_uv_tool["source"].as_uri()
     expected_tail = [value.format(source=source_uri) for value in expected_tail]
 
@@ -177,7 +181,7 @@ def test_upgrade_requirement_uses_selected_extras(tmp_path):
     )
 
 
-def test_version_and_ref_requirements(monkeypatch, tmp_path):
+def test_version_and_ref_requirements(monkeypatch, tmp_path, patch_repository):
     registry = _receipt(
         tmp_path / "registry.toml",
         '{ name = "ursa-ai", extras = ["dashboard"] }',
@@ -187,18 +191,24 @@ def test_version_and_ref_requirements(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         "ursa.cli.self.get_package_repository",
-        lambda: "https://example.test/default.git",
+        lambda: patch_repository.as_uri(),
     )
-    assert build_upgrade_requirement(registry, ref="main") == (
-        "ursa-ai[dashboard] @ git+https://example.test/default.git@main"
+    checkout = _checkout_from_requirement(
+        build_upgrade_requirement(registry, ref="main")
+    )
+    assert _git(checkout, "rev-parse", "HEAD") == _git(
+        patch_repository, "rev-parse", "main"
     )
 
     git = _receipt(
         tmp_path / "git.toml",
-        '{ name = "ursa-ai", git = "https://example.test/ursa.git" }',
+        f'{{ name = "ursa-ai", git = "{patch_repository.as_uri()}" }}',
     )
-    assert build_upgrade_requirement(git, ref="release") == (
-        "ursa-ai @ git+https://example.test/ursa.git@release"
+    checkout = _checkout_from_requirement(
+        build_upgrade_requirement(git, ref="base")
+    )
+    assert _git(checkout, "rev-parse", "HEAD") == _git(
+        patch_repository, "rev-parse", "base"
     )
 
 
@@ -346,9 +356,11 @@ def test_patch_checkout_uses_base_and_applies_in_order(
         build_upgrade_requirement(receipt, extras=["fm"])
         == f"ursa-ai[fm] @ {checkout.as_uri()}"
     )
-    assert (
+    unpatched = _checkout_from_requirement(
         build_upgrade_requirement(receipt, ref="main")
-        == f"ursa-ai @ git+{repository.as_uri()}@main"
+    )
+    assert _git(unpatched, "write-tree") == _git(
+        repository, "rev-parse", "main^{tree}"
     )
     monkeypatch.setattr("ursa.cli.self._running_uv_receipt", lambda: receipt)
     main(["self", "status"])
@@ -394,9 +406,10 @@ def test_clean_drops_old_patches_and_keeps_explicit_additions(
         assert new_checkout != old_checkout
         assert (new_checkout / "message.txt").read_text() == "second\n"
     else:
-        base = _git(patch_repository, "rev-parse", "base").strip()
-        assert (
-            argv[-1] == f"ursa-ai[fm] @ git+{patch_repository.as_uri()}@{base}"
+        assert argv[-1].startswith("ursa-ai[fm] @ ")
+        new_checkout = _checkout_from_requirement(argv[-1])
+        assert _git(new_checkout, "write-tree") == _git(
+            patch_repository, "rev-parse", "base^{tree}"
         )
     # Preparing the clean install must leave the old source intact.
     assert (old_checkout / "message.txt").read_text() == "first\n"
@@ -511,6 +524,52 @@ def test_missing_patch_is_rejected(isolated_uv_tool, tmp_path):
     isolated_uv_tool["execv"].assert_not_called()
 
 
+@pytest.mark.parametrize("with_patches", [False, True])
+@pytest.mark.parametrize(
+    "repository",
+    [
+        "git@example.test:repos/ursa.git",
+        "git@example.test:/repos/ursa.git",
+        "git@example.test:~owner/repos/ursa.git",
+        "git@example.test:repos/ursa.git?rev=literal-path",
+        "ssh://git@example.test/repos/ursa.git",
+        "ursa-test:repository",
+    ],
+)
+def test_git_handles_repository_locations(
+    isolated_uv_tool,
+    patch_repository,
+    monkeypatch,
+    tmp_path,
+    repository,
+    with_patches,
+):
+    # Git's own URL rewrites make this an entirely local transport test.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv(
+        "GIT_CONFIG_KEY_0", f"url.{patch_repository.as_uri()}.insteadOf"
+    )
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", repository)
+    monkeypatch.setenv("GIT_ALLOW_PROTOCOL", "file")
+    patch = tmp_path / "change.patch"
+    patch.write_text(_git(patch_repository, "diff", "base", "first"))
+    checkout = _checkout_from_requirement(
+        build_upgrade_requirement(
+            isolated_uv_tool["receipt"],
+            git_repo=repository,
+            ref="base",
+            patches=[patch] if with_patches else None,
+        )
+    )
+    assert (
+        _git(checkout, "config", "--get", "remote.origin.url").strip()
+        == repository
+    )
+    assert (checkout / "message.txt").read_text() == (
+        "first\n" if with_patches else "original\n"
+    )
+
+
 def test_git_repo_accepts_relative_paths(
     isolated_uv_tool, patch_repository, monkeypatch
 ):
@@ -518,9 +577,12 @@ def test_git_repo_accepts_relative_paths(
     requirement = build_upgrade_requirement(
         isolated_uv_tool["receipt"], git_repo=patch_repository.name, ref="main"
     )
-    assert (
-        requirement
-        == f"ursa-ai[dashboard] @ git+{patch_repository.as_uri()}@main"
+    checkout = _checkout_from_requirement(requirement)
+    assert _git(checkout, "remote", "get-url", "origin").strip() == str(
+        patch_repository
+    )
+    assert _git(checkout, "rev-parse", "HEAD") == _git(
+        patch_repository, "rev-parse", "main"
     )
 
 

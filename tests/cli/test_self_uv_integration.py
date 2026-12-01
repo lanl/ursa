@@ -153,11 +153,25 @@ def test_patched_source_survives_real_uv_reinstalls(tmp_path):
     )
     receipt = tool_dir / "ursa-ai" / "uv-receipt.toml"
     assert (
-        "git" in tomllib.loads(receipt.read_text())["tool"]["requirements"][0]
+        "directory"
+        in tomllib.loads(receipt.read_text())["tool"]["requirements"][0]
     )
     status = _run([ursa, "self", "status"], env=env).stdout
-    assert f"Repository: {repository.as_uri()}\n" in status
+    assert f"Repository: {repository}\n" in status
     assert "Patches: none\n" in status
+    # Unpatched Git installs still follow their selected branch on update.
+    (repository / "upstream.txt").write_text("new upstream file\n")
+    _run([*git, "add", "upstream.txt"], env=env)
+    _run([*git, "commit", "-m", "Advance upstream"], env=env)
+    _run([ursa, "self", "update"], env=env)
+    updated_source = Path(
+        tomllib.loads(receipt.read_text())["tool"]["requirements"][0][
+            "directory"
+        ]
+    )
+    assert (
+        updated_source / "upstream.txt"
+    ).read_text() == "new upstream file\n"
     # Reuse the alternate Git source recorded by the previous command.
     _run([ursa, "self", "modify", "--patch", patch], env=env)
     patch.unlink()
@@ -170,7 +184,7 @@ def test_patched_source_survives_real_uv_reinstalls(tmp_path):
     assert checkout.is_dir()
     assert not checkout.is_relative_to(tool_dir)
     assert (
-        f"Repository: {repository.as_uri()}\n"
+        f"Repository: {repository}\n"
         in _run([ursa, "self", "status"], env=env).stdout
     )
 
@@ -188,7 +202,7 @@ def test_patched_source_survives_real_uv_reinstalls(tmp_path):
     _run([ursa, "self", "modify", "--clean"], env=env)
     status = _run([ursa, "self", "status"], env=env).stdout
     assert status.startswith("Version: 0.0.0\n")
-    assert f"Repository: {repository.as_uri()}\n" in status
+    assert f"Repository: {repository}\n" in status
     assert "Extras: none\n" in status
     assert "Additional packages: none\n" in status
     assert "Patches: none\n" in status

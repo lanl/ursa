@@ -94,6 +94,9 @@ ursa self modify --clean --extra fm
 ```
 
 `--git-repo` accepts a Git URL (including SSH) or a local repository path.
+Repository locations, including scp-style SSH locations, are passed to Git
+without rewriting their remote paths. Git creates the checkout and uv installs
+from it; `self update` refreshes unpatched Git installs at their selected ref.
 Without `--ref`, it selects that repository's default branch. With no repository
 override, Git operations use the installation's existing Git source, or URSA's
 upstream repository if it has none.
