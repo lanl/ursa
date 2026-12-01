@@ -2605,6 +2605,20 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
                     await self._prepare_compose_project(force_build)
                 await self._start_prepared_runtime(self._network_policy)
             await self.ensure_dirs(self._mount_targets(writable_only=True))
+            # A single-UID namespace cannot drop APT privileges to `_apt`.
+            if self._fakeroot and self._overlay_enabled:
+                result = await self.exec(
+                    "if test -d /etc/apt/apt.conf.d && "
+                    'test "$(cat /proc/self/setgroups 2>/dev/null)" = deny; '
+                    "then printf '%s\\n' 'APT::Sandbox::User \"root\";' "
+                    "> /etc/apt/apt.conf.d/99ursa-single-uid; fi",
+                    user=0,
+                    timeout_sec=30,
+                )
+                if result.return_code:
+                    raise RuntimeError(
+                        f"Cannot configure APT for single-UID fakeroot: {result.stderr}"
+                    )
             await self._upload_environment_dir_after_start()
         except TimeoutError as exc:
             await self._await_cleanup(self._cleanup_failed_start())
