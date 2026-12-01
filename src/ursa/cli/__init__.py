@@ -12,6 +12,7 @@ from ursa.cli.agent_management import (
     add_agent_management_subcommands,
     copy_agent,
     delete_agent,
+    history,
     import_agent,
     list_agents,
     save_agent,
@@ -253,6 +254,9 @@ def main(args=None):
         ),
         "import-agent": lambda command: import_agent(
             command.archive_file, command.group, command.name
+        ),
+        "history": lambda command: history(
+            command.name, command.group, command.mode
         ),
     }
     if handler := management_commands.get(subcommand):
