@@ -2608,12 +2608,14 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
                     await self._prepare_compose_project(force_build)
                 await self._start_prepared_runtime(self._network_policy)
             await self.ensure_dirs(self._mount_targets(writable_only=True))
-            # A single-UID namespace cannot drop APT privileges to `_apt`.
+            # Single-UID namespaces cannot switch to `_apt` or configure the
+            # extra service accounts often pulled in by recommended packages.
             if self._fakeroot and self._overlay_enabled:
                 result = await self.exec(
                     "if test -d /etc/apt/apt.conf.d && "
                     'test "$(cat /proc/self/setgroups 2>/dev/null)" = deny; '
                     "then printf '%s\\n' 'APT::Sandbox::User \"root\";' "
+                    "'APT::Install-Recommends \"false\";' "
                     "> /etc/apt/apt.conf.d/99ursa-single-uid; fi",
                     user=0,
                     timeout_sec=30,

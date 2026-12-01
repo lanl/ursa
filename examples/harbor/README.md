@@ -125,6 +125,9 @@ With Apptainer fakeroot, writable overlays are created by
 container's user namespace. Overlay size follows `[environment].storage_mb`
 (default 1024 MiB); Apptainer requires at least 64 MiB. Singularity and runs
 without fakeroot retain the host-created ext3 overlay.
+In single-UID fakeroot namespaces, APT runs as root and installs required
+dependencies without optional recommendations, whose service accounts may
+require unavailable UIDs. Explicit `apt-get --install-recommends` overrides this.
 Runtime overlays and work directories honor `APPTAINER_TMPDIR` (with
 `SINGULARITY_TMPDIR` as a fallback), or `SINGULARITY_TMPDIR` for Singularity,
 before the system temporary directory. Point these at node-local storage on
