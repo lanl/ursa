@@ -1279,6 +1279,29 @@ def prebuild_sifs(
         )
 
 
+@app.command("prefetch")
+def prefetch_downloads(
+    manifest: Annotated[Path, typer.Argument(exists=True, dir_okay=False)],
+    directory: Annotated[Path, typer.Option("--directory")],
+    mirror: Annotated[
+        str | None, typer.Option(help="HTTP(S) mirror or local directory")
+    ] = None,
+    offline: Annotated[
+        bool, typer.Option(help="Verify cached files without downloading")
+    ] = False,
+) -> None:
+    """Stage checksum-pinned downloads before transferring them to a cluster."""
+    from ursa.integrations.harbor.downloads import prefetch
+
+    try:
+        paths = prefetch(manifest, directory, mirror=mirror, offline=offline)
+    except (ValueError, OSError, RuntimeError) as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    for path in paths:
+        typer.echo(str(path))
+
+
 @app.command("runner")
 def run_runner(
     encoded: Annotated[

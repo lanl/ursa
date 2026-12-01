@@ -166,6 +166,11 @@ def test_layer_identity_tracks_image_agent_version_and_fakeroot(
     )
     base = template._sif_path
     key = agent_layers._layer_key(template, base, UpstreamGoose, None)
+    with monkeypatch.context() as sources:
+        sources.setenv("UV_DEFAULT_INDEX", "https://mirror.example/simple")
+        assert key != agent_layers._layer_key(
+            template, base, UpstreamGoose, None
+        )
     assert key != agent_layers._layer_key(
         template, base, UpstreamGoose, "v1.2.3"
     )

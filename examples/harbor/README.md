@@ -139,6 +139,51 @@ Dockerfile builds are built, and `image:` references are fetched as local SIFs.
 Runs reuse these files from the same cache without contacting the registry.
 Use `prebuild --force` to rebuild Dockerfiles and refresh fetched images.
 
+### Staging downloads and package mirrors
+
+When a cluster cannot reach a download site, stage exact build inputs on a
+connected machine using a JSON manifest:
+
+```json
+{
+  "version": 1,
+  "files": [{
+    "path": "docs/manual.pdf",
+    "url": "https://example.org/manual.pdf",
+    "sha256": "<64-character SHA-256 of the expected file>"
+  }]
+}
+```
+
+```bash
+uv run -m ursa.integrations.harbor prefetch downloads.json --directory downloads
+# Transfer downloads/ to the cluster, then verify without network access:
+uv run -m ursa.integrations.harbor prefetch downloads.json --directory downloads --offline
+```
+
+`--mirror https://mirror.example/build-inputs/` or `--mirror /shared/downloads`
+uses the manifest's relative paths at that mirror. Existing matching files are
+reused; partial or mismatched downloads never replace an existing file. Copy
+staged inputs into each task's build context and use Dockerfile `COPY` instructions
+instead of downloading them. Prebuild does not rewrite arbitrary Dockerfiles.
+
+Agent installations inside Apptainer/Singularity inherit explicit host package
+source settings: `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL`,
+`UV_EXTRA_INDEX_URL`, `UV_FIND_LINKS`, `UV_NO_INDEX`, `UV_OFFLINE`,
+`UV_PYTHON_INSTALL_MIRROR`, `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`,
+`PIP_FIND_LINKS`, `PIP_NO_INDEX`, `NPM_CONFIG_REGISTRY` (or its lowercase form),
+and `JULIA_PKG_SERVER`. For example, serve a wheelhouse over HTTP and set
+`UV_FIND_LINKS=https://mirror.example/wheels/` and `UV_NO_INDEX=1`. Include all
+transitive dependencies and wheels for the container's Python/platform. Local
+paths must also be mounted at the same container path. Python interpreter,
+OS-package, and native agent downloads need their own sources or cached install
+layers; a wheelhouse alone does not cover them. Dockerfile package sources must
+be configured in the Dockerfile itself.
+
+Explicit per-command environment settings override these host defaults.
+Package source settings participate in the agent install layer cache key; use
+the same settings during prebuild and runs.
+
 ### Agent install layers
 
 Prebuild can cache the complete installation, including system packages and

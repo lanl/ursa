@@ -2776,6 +2776,8 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
         *,
         merge_persistent: bool = True,
     ) -> dict[str, str]:
+        from ursa.integrations.harbor.downloads import package_environment
+
         runtime_env = self._clean_host_environment()
         prefix = (
             "APPTAINERENV_"
@@ -2784,6 +2786,7 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
         )
         configured = (self._merge_env(env) if merge_persistent else env) or {}
         merged = {
+            **package_environment(),
             **self._host_ca_certificates_env(),
             **configured,
             **self._proxy_env,

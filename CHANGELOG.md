@@ -8,6 +8,7 @@
 - Added automatic HTTP/HTTPS allowlist proxying with optional host-side SOCKS5 for isolated Apptainer/Singularity runs.
 - Added `URSA_HARBOR_BUILDER` to select the Harbor Dockerfile builder.
 - Extended SOCKS proxying to all Harbor prebuild stages, with a startup wait and local-service bypass.
+- Added verified download staging and package mirror settings for restricted Harbor builds.
 - Fixed proxy shutdown stalls, local service routing, and shared HTTP client state.
 - Made invalid experience filenames and other tool inputs recoverable by agents.
 

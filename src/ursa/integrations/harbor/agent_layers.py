@@ -201,6 +201,8 @@ class _InstallEnvironment(DockerfileSingularityEnvironment):
 def _layer_key(
     environment, base_image, agent_class, requested_version, install_key=None
 ) -> str:
+    from ursa.integrations.harbor.downloads import package_environment
+
     runtime = environment._instance_runtime()
     runtime_version = subprocess.check_output(
         [runtime, "--version"], text=True, timeout=10
@@ -218,6 +220,7 @@ def _layer_key(
         "uid": os.getuid(),
         "home": str(Path.home()),
         "workdir": environment._workdir,
+        "package_sources": package_environment(),
     }
     if install_key is not None:
         identity["install"] = install_key
