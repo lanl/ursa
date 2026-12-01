@@ -412,11 +412,16 @@ def _git_repository(original: dict, override: str | None) -> str:
 
 
 def _git(
-    *args: str, cwd: Path, check: bool = True
+    *args: str, cwd: Path, check: bool = True, stdin: int | None = None
 ) -> subprocess.CompletedProcess:
     try:
         result = subprocess.run(
-            ["git", *args], cwd=cwd, capture_output=True, text=True, check=False
+            ["git", *args],
+            cwd=cwd,
+            stdin=stdin,
+            capture_output=True,
+            text=True,
+            check=False,
         )
     except OSError as exc:
         raise SystemExit(
@@ -461,6 +466,40 @@ def _checkout_ref(requirement: dict) -> str | None:
     return None
 
 
+def _patch_messages(path: Path) -> list[tuple[bytes, bytes]]:
+    """Use Git's mail readers for mailbox boundaries and patch payloads."""
+    with tempfile.TemporaryDirectory(prefix="ursa-mail-") as directory:
+        scratch = Path(directory)
+        with path.open("rb") as stream:
+            _git(
+                "mailsplit",
+                "--keep-cr",
+                "-b",
+                f"-o{directory}",
+                cwd=scratch,
+                stdin=stream.fileno(),
+            )
+        messages = sorted(scratch.iterdir(), key=lambda item: int(item.name))
+        payloads = []
+        for message in messages:
+            with message.open("rb") as stream:
+                info = _git(
+                    "mailinfo",
+                    "--no-scissors",
+                    str(scratch / "log"),
+                    str(scratch / "patch"),
+                    cwd=scratch,
+                    stdin=stream.fileno(),
+                )
+            patch = (scratch / "patch").read_bytes()
+            if not patch and not info.stdout.strip():
+                raise SystemExit(
+                    f"Cannot update: {path} contains no patch or mail message."
+                )
+            payloads.append((message.read_bytes(), patch))
+        return payloads
+
+
 def _git_checkout(
     receipt: Path,
     original: dict,
@@ -477,29 +516,39 @@ def _git_checkout(
         paths.extend(Path(match).resolve() for match in matches or [path])
     bases: set[str] = set()
     first_commit = None
+    messages: list[tuple[Path, bytes]] = []
     for path in paths:
         try:
-            content = path.read_bytes()
+            payloads = _patch_messages(path)
         except OSError as exc:
             raise SystemExit(
                 f"Cannot update: cannot read patch {path}: {exc}"
             ) from None
-        bases.update(
-            match.decode("ascii")
-            for match in re.findall(
-                rb"^base-commit: ([0-9a-f]{40}|[0-9a-f]{64})\r?$",
-                content,
-                re.MULTILINE,
+        for content, patch in payloads:
+            bases.update(
+                match.decode("ascii")
+                for match in re.findall(
+                    rb"^base-commit: ([0-9a-f]{40}|[0-9a-f]{64})\r?$",
+                    content,
+                    re.MULTILINE,
+                )
             )
+            # mailinfo emits no patch for cover letters and empty messages.
+            if not patch:
+                continue
+            messages.append((path, patch))
+            if first_commit is None and (
+                match := re.search(
+                    rb"^From ([0-9a-f]{40}|[0-9a-f]{64}) Mon Sep 17 00:00:00 2001\r?$",
+                    content,
+                    re.MULTILINE,
+                )
+            ):
+                first_commit = match[1].decode("ascii")
+    if paths and not messages:
+        raise SystemExit(
+            "Cannot update: the supplied files contain no patches to apply."
         )
-        if first_commit is None and (
-            match := re.search(
-                rb"^From ([0-9a-f]{40}|[0-9a-f]{64}) Mon Sep 17 00:00:00 2001\r?$",
-                content,
-                re.MULTILINE,
-            )
-        ):
-            first_commit = match[1].decode("ascii")
     if ref is None and len(bases) > 1:
         raise SystemExit(
             "Cannot update: patches specify different base commits. "
@@ -549,21 +598,33 @@ def _git_checkout(
                 "Select a base with --ref."
             )
         _git("checkout", "--detach", commit, cwd=checkout)
-        for path in paths:
-            result = _git(
-                "apply", "--index", "--", str(path), cwd=checkout, check=False
-            )
-            if result.returncode:
-                raise SystemExit(
-                    f"Cannot update: patch {path} could not be applied to {selected_ref}.\n"
-                    f"{result.stderr.strip()}\nSelect the patch's base with --ref."
+        with tempfile.TemporaryDirectory(prefix="ursa-apply-") as directory:
+            message_path = Path(directory) / "patch"
+            for path, patch in messages:
+                message_path.write_bytes(patch)
+                result = _git(
+                    "apply",
+                    "--index",
+                    "--",
+                    str(message_path),
+                    cwd=checkout,
+                    check=False,
                 )
+                if result.returncode:
+                    raise SystemExit(
+                        f"Cannot update: patch {path} could not be applied to {selected_ref}.\n"
+                        f"{result.stderr.strip()}\nSelect the patch's base with --ref."
+                    )
         (checkout / ".git" / _SOURCE_REF).write_text(
             selected_ref, encoding="utf-8"
         )
-        if paths:
+        if messages:
+            applied_paths = {path for path, _ in messages}
             (checkout / ".git" / _PATCH_MANIFEST).write_text(
-                json.dumps([path.name for path in paths]), encoding="utf-8"
+                json.dumps([
+                    path.name for path in paths if path in applied_paths
+                ]),
+                encoding="utf-8",
             )
     except OSError as exc:
         if checkout is not None:

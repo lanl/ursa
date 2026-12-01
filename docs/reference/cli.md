@@ -102,7 +102,10 @@ override, Git operations use the installation's existing Git source, or URSA's
 upstream repository if it has none.
 
 `--patch` accepts ordinary diffs and `git format-patch` output, including a series
-in one file. Files are applied in the order supplied; glob patterns such as
+in one file. Git's `mailsplit` and `mailinfo` commands read mailbox messages and
+their patch payloads, which are applied individually in order with `git apply`.
+Cover letters are skipped, but their base metadata is still used.
+Files are applied in the order supplied; glob patterns such as
 `*.patch` expand in filename order (including quoted patterns). To select the
 base automatically, include `base-commit` metadata with
 [`git format-patch --base=<commit>`](https://git-scm.com/docs/git-format-patch#_base_tree_information).

@@ -368,6 +368,181 @@ def test_patch_checkout_uses_base_and_applies_in_order(
     assert capsys.readouterr().out.splitlines()[-1] == f"Patches: {names}"
 
 
+@pytest.mark.parametrize("mail_options", [[], ["--attach"]])
+def test_mailbox_preserves_edits_before_renames(
+    isolated_uv_tool, patch_repository, tmp_path, mail_options
+):
+    _git(patch_repository, "checkout", "patches")
+    _git(patch_repository, "mv", "message.txt", "renamed.txt")
+    _git(patch_repository, "commit", "-m", "Rename the edited file")
+    mailbox = tmp_path / "series.patch"
+    mailbox.write_bytes(
+        _git(
+            patch_repository,
+            "format-patch",
+            "--stdout",
+            "--base=base",
+            *mail_options,
+            "base..patches",
+        ).encode()
+    )
+    _git(patch_repository, "checkout", "main")
+    checkout = _checkout_from_requirement(
+        build_upgrade_requirement(
+            isolated_uv_tool["receipt"],
+            git_repo=str(patch_repository),
+            patches=[mailbox],
+        )
+    )
+    assert _git(checkout, "write-tree") == _git(
+        patch_repository, "rev-parse", "patches^{tree}"
+    )
+    assert not (checkout / "message.txt").exists()
+    assert (checkout / "renamed.txt").read_text() == "second\n"
+
+
+@pytest.mark.parametrize("layout", ["mailbox", "files"])
+@pytest.mark.parametrize("base_source", ["header", "metadata", "explicit"])
+def test_patch_series_ignores_cover_letters(
+    isolated_uv_tool,
+    patch_repository,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    layout,
+    base_source,
+):
+    options = ["--base=base"] if base_source == "metadata" else ["--no-base"]
+    patch_dir = tmp_path / "patches"
+    patch_dir.mkdir()
+    if layout == "mailbox":
+        path = patch_dir / "series.patch"
+        path.write_bytes(
+            _git(
+                patch_repository,
+                "format-patch",
+                "--cover-letter",
+                "--stdout",
+                *options,
+                "base..patches",
+            ).encode()
+        )
+        files = [path]
+        applied_names = [path.name]
+    else:
+        _git(
+            patch_repository,
+            "format-patch",
+            "--cover-letter",
+            "-o",
+            str(patch_dir),
+            *options,
+            "base..patches",
+        )
+        files = sorted(patch_dir.glob("*.patch"))
+        assert files[0].name == "0000-cover-letter.patch"
+        applied_names = [path.name for path in files[1:]]
+    if base_source == "metadata":
+        # The base trailer in the cover letter must work for unpublished patches.
+        first = _git(patch_repository, "rev-parse", "first").strip().encode()
+        for path in files:
+            path.write_bytes(path.read_bytes().replace(first, b"a" * 40))
+    arguments = [
+        "self",
+        "modify",
+        "--git-repo",
+        str(patch_repository),
+        "--patch",
+        str(patch_dir / "*.patch"),
+    ]
+    if base_source == "explicit":
+        arguments += ["--ref", "main"]
+    with pytest.raises(SystemExit) as exited:
+        main(arguments)
+    assert exited.value.code == 0
+    checkout = _checkout_from_requirement(
+        isolated_uv_tool["execv"].call_args.args[1][-1]
+    )
+    expected_ref = "main" if base_source == "explicit" else "base"
+    assert _git(checkout, "rev-parse", "HEAD") == _git(
+        patch_repository, "rev-parse", expected_ref
+    )
+    assert (checkout / "message.txt").read_text() == "second\n"
+    assert (checkout / "binary.dat").read_bytes() == bytes(range(256))
+    if base_source != "explicit":
+        assert _git(checkout, "write-tree") == _git(
+            patch_repository, "rev-parse", "patches^{tree}"
+        )
+    receipt = _receipt(
+        tmp_path / "installed.toml",
+        f'{{ name = "ursa-ai", directory = "{checkout.as_posix()}" }}',
+    )
+    monkeypatch.setattr("ursa.cli.self._running_uv_receipt", lambda: receipt)
+    main(["self", "status"])
+    assert (
+        capsys.readouterr().out.splitlines()[-1]
+        == f"Patches: {', '.join(applied_names)}"
+    )
+
+
+@pytest.mark.parametrize(
+    "failure", ["cover-only", "late-conflict", "garbage-after-patch"]
+)
+def test_mailbox_failure_leaves_installation_untouched(
+    isolated_uv_tool, patch_repository, tmp_path, failure
+):
+    patch = tmp_path / "series.patch"
+    patch.write_bytes(
+        _git(
+            patch_repository,
+            "format-patch",
+            "--stdout",
+            "--base=base",
+            "base..first",
+        ).encode()
+    )
+    files = [patch]
+    if failure == "cover-only":
+        output = tmp_path / "series"
+        _git(
+            patch_repository,
+            "format-patch",
+            "--cover-letter",
+            "-o",
+            str(output),
+            "base..patches",
+        )
+        files = [output / "0000-cover-letter.patch"]
+    elif failure == "late-conflict":
+        second = _git(
+            patch_repository, "format-patch", "--stdout", "first..patches"
+        )
+        patch.write_bytes(
+            patch.read_bytes() + second.replace("-first\n", "-wrong\n").encode()
+        )
+    else:
+        invalid = tmp_path / "invalid.patch"
+        invalid.write_text("not a patch\n")
+        files.append(invalid)
+    receipt_before = isolated_uv_tool["receipt"].read_bytes()
+    with pytest.raises(SystemExit, match="Cannot update:"):
+        main([
+            "self",
+            "modify",
+            "--git-repo",
+            str(patch_repository),
+            "--patch",
+            *map(str, files),
+        ])
+    isolated_uv_tool["execv"].assert_not_called()
+    assert isolated_uv_tool["receipt"].read_bytes() == receipt_before
+    sources = isolated_uv_tool["receipt"].parent.parent.with_name(
+        "ursa-sources"
+    )
+    assert not sources.exists() or not list(sources.iterdir())
+    assert not _git(patch_repository, "status", "--porcelain")
+
+
 @pytest.mark.parametrize("replace_patches", [False, True])
 def test_clean_drops_old_patches_and_keeps_explicit_additions(
     isolated_uv_tool, patch_repository, tmp_path, replace_patches

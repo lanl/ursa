@@ -77,7 +77,8 @@ def test_self_commands_with_real_isolated_uv(tmp_path):
 
 
 @pytest.mark.slow
-def test_patched_source_survives_real_uv_reinstalls(tmp_path):
+@pytest.mark.parametrize("mailbox", [False, True])
+def test_patched_source_survives_real_uv_reinstalls(tmp_path, mailbox):
     """Use the real command implementation in a small, isolated tool package."""
     uv = shutil.which("uv")
     if uv is None or shutil.which("git") is None:
@@ -140,8 +141,26 @@ def test_patched_source_survives_real_uv_reinstalls(tmp_path):
         )
     )
     patch = tmp_path / "change.patch"
-    patch.write_text(_run([*git, "diff"], env=env).stdout)
-    (cli / "self.py").write_text(original_source)
+    if mailbox:
+        _run([*git, "checkout", "-b", "patch-series"], env=env)
+        _run([*git, "commit", "-am", "Change the version label"], env=env)
+        patch.write_bytes(
+            _run(
+                [
+                    *git,
+                    "format-patch",
+                    "--cover-letter",
+                    "--stdout",
+                    "--base=main",
+                    "main..patch-series",
+                ],
+                env=env,
+            ).stdout.encode()
+        )
+        _run([*git, "checkout", "main"], env=env)
+    else:
+        patch.write_bytes(_run([*git, "diff"], env=env).stdout.encode())
+        (cli / "self.py").write_text(original_source)
 
     _run(
         [uv, "tool", "install", repository, "--python", sys.executable], env=env
