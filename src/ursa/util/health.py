@@ -7,6 +7,8 @@ import inspect
 import multiprocessing as mp
 import os
 import signal
+import socket
+import ssl
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
@@ -157,13 +159,69 @@ def probe_inference_provider(config: Any, require_models: bool = False) -> str:
     """Raise unless an inference provider authenticates and lists models."""
     from ursa.util.inference_providers import list_provider_models
 
-    models = list_provider_models(config)
+    message = None
+    try:
+        models = list_provider_models(config)
+    except Exception as exc:
+        message = _inference_provider_error(exc)
+        if message is None:
+            raise
+    if message is not None:
+        raise ValueError(message) from None
     if require_models and not models:
         raise ValueError("The provider returned no models.")
     return (
         "Connected; authentication accepted; provider advertised "
         f"{len(models)} model(s)"
     )
+
+
+def _inference_provider_error(exc: Exception) -> str | None:
+    """Classify SDK failures before the worker converts them to strings."""
+    import httpx
+
+    causes: list[BaseException] = []
+    current: BaseException | None = exc
+    while current is not None and current not in causes:
+        causes.append(current)
+        current = current.__cause__ or current.__context__
+
+    for cause in causes:
+        status = getattr(cause, "status_code", None)
+        if status is None:
+            status = getattr(
+                getattr(cause, "response", None), "status_code", None
+            )
+        if status is None:
+            status = getattr(cause, "code", None)
+        if status == 401:
+            return "Authentication failed. Check the provider's API key."
+        if status == 403:
+            return "Access denied. Check the API key's permissions for this provider."
+
+    if any(
+        isinstance(cause, (TimeoutError, httpx.TimeoutException))
+        or type(cause).__name__ == "APITimeoutError"
+        for cause in causes
+    ):
+        return (
+            "The provider connection timed out. Check the address and network."
+        )
+    if any(
+        isinstance(
+            cause,
+            (
+                ConnectionError,
+                httpx.NetworkError,
+                ssl.SSLError,
+                socket.gaierror,
+            ),
+        )
+        or type(cause).__name__ == "APIConnectionError"
+        for cause in causes
+    ):
+        return "Could not connect to the provider. Check the address, network, and VPN."
+    return None
 
 
 def probe_chat_model(model: Any) -> str:

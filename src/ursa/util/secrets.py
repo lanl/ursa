@@ -3,7 +3,7 @@
 import json
 import os
 import stat
-from collections.abc import Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext, suppress
 from functools import cache
 from os import environ
@@ -331,3 +331,59 @@ def keyring_usernames(value: Any) -> list[str]:
         for _, reference, default in iter_secret_references(value)
         if (username := reference.keyring_username(default)) is not None
     })
+
+
+def config_secret_redactor(
+    config: Any,
+    *,
+    default_username: str | None = None,
+    resolve: Callable[[SecretReference, str | None], str | None] = (
+        SecretReference.get_secret_value
+    ),
+) -> Callable[[str], str]:
+    """Collect configured credentials once and return a message redactor."""
+    secrets: set[str] = set()
+    for _, reference, username in iter_secret_references(
+        config, default_username=default_username
+    ):
+        # A missing credential must not prevent reporting other check results.
+        with suppress(Exception):
+            value = resolve(reference, username)
+            if value:
+                secrets.add(value)
+                if isinstance(reference, SecretTemplate):
+                    secrets.add(reference.template % value)
+
+    def collect(value: Any) -> None:
+        if isinstance(value, SecretStr):
+            secrets.add(value.get_secret_value())
+        elif isinstance(value, BaseModel):
+            collect(dict(value))
+        elif isinstance(value, Mapping):
+            for name, item in value.items():
+                if name in {"headers", "env"} and isinstance(item, Mapping):
+                    for literal in item.values():
+                        if isinstance(literal, str):
+                            secrets.add(literal)
+                            scheme, _, token = literal.partition(" ")
+                            if name == "headers" and scheme.lower() in {
+                                "bearer",
+                                "basic",
+                            }:
+                                secrets.add(token)
+                collect(item)
+        elif isinstance(value, Sequence) and not isinstance(
+            value, (str, bytes, bytearray)
+        ):
+            for item in value:
+                collect(item)
+
+    collect(config)
+    ordered = sorted(filter(None, secrets), key=len, reverse=True)
+
+    def redact(message: str) -> str:
+        for secret in ordered:
+            message = message.replace(secret, "[REDACTED]")
+        return message
+
+    return redact

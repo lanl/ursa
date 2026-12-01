@@ -4,17 +4,17 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from pydantic import SecretStr
 
 from ursa.cli import doctor as doctor_mod
 from ursa.cli import main
-from ursa.cli.config import UrsaConfig
+from ursa.cli.config import InferenceProviderConfig, UrsaConfig
 from ursa.cli.doctor import (
     CheckStatus,
     DoctorContext,
+    check_inference_provider,
     check_inference_providers,
-    check_llm_models,
     check_mcp_server,
-    check_mcp_servers,
 )
 
 
@@ -44,7 +44,7 @@ class _FakeChatModel:
         return SimpleNamespace(invoke=lambda _prompt: schema(status="ok"))
 
 
-def test_shared_key_is_resolved_once_and_redacted(monkeypatch):
+def test_report_redacts_shared_key_without_resolving_it_again(monkeypatch):
     token, reads = "very-secret-token", []
     monkeypatch.setattr(
         "ursa.util.secrets.get_keyring",
@@ -60,22 +60,42 @@ def test_shared_key_is_resolved_once_and_redacted(monkeypatch):
         "inference_providers": {"shared": {"api_key": {"keyring": True}}},
         "llm_model": {"model": "openai:test", "inference_provider": "shared"},
     }).resolve()
+
+    def unavailable(provider):
+        assert provider.api_key.get_secret_value() == token
+        raise RuntimeError(f"Provider rejected {token}")
+
     monkeypatch.setattr(
-        "ursa.util.inference_providers.list_provider_models",
-        lambda provider: (_ for _ in ()).throw(
-            RuntimeError(f"rejected {provider.api_key.get_secret_value()}")
-        ),
+        "ursa.util.inference_providers.list_provider_models", unavailable
     )
     monkeypatch.setattr(
         type(config.llm_model),
         "init_chat_model",
         lambda _self: _FakeChatModel(),
     )
-    context = DoctorContext(config)
-    results = check_inference_providers(context), check_llm_models(context)
+    report = doctor_mod.build_report(config)
     assert reads == [("ursa", "shared")]
-    assert token not in json.dumps([result.as_dict() for result in results])
-    assert results[0].checks[0].message == "rejected [REDACTED]"
+    assert report.checks[1].status is CheckStatus.ERROR
+    assert report.checks[1].checks[0].message == "Provider rejected [REDACTED]"
+    assert report.checks[2].status is CheckStatus.OK
+    assert token not in json.dumps(report.as_dict())
+    assert token not in doctor_mod.render_report(report).plain
+
+
+def test_provider_check_redacts_pending_key_from_runtime_config(monkeypatch):
+    config = InferenceProviderConfig(api_key=SecretStr("pending-secret"))
+
+    def reject(provider):
+        raise RuntimeError(
+            f"Provider rejected {provider.api_key.get_secret_value()}"
+        )
+
+    monkeypatch.setattr(
+        "ursa.util.inference_providers.list_provider_models", reject
+    )
+    result = check_inference_provider("pending", config)
+    assert result.status is CheckStatus.ERROR
+    assert result.message == "Provider rejected [REDACTED]"
 
 
 def test_external_probes_are_bounded(monkeypatch):
@@ -146,6 +166,19 @@ _TOKEN = "mcp-secret-token"
 
 
 @pytest.mark.parametrize(
+    "failure, expected",
+    [
+        (
+            "401 Unauthorized",
+            "The MCP server rejected authentication. Check its credential.",
+        ),
+        (
+            f"Rejected Bearer {_TOKEN} ({_TOKEN})",
+            "Rejected [REDACTED] ([REDACTED])",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
     "server",
     [
         {
@@ -160,7 +193,9 @@ _TOKEN = "mcp-secret-token"
     ]
     + [{"transport": "stdio", "command": "mcp-tool", "env": {"TOKEN": _TOKEN}}],
 )
-def test_mcp_redacts_all_secret_sources(monkeypatch, server):
+def test_mcp_resolves_credentials_and_reports_authentication_failure(
+    monkeypatch, server, failure, expected
+):
     monkeypatch.setenv("MCP_TOKEN", _TOKEN)
     config = UrsaConfig.model_validate({
         "mcp_servers": {"tools": server}
@@ -168,13 +203,18 @@ def test_mcp_redacts_all_secret_sources(monkeypatch, server):
 
     def reject(servers):
         configured = servers["tools"]
-        values = getattr(configured, "headers", None) or configured.env
-        raise RuntimeError(f"rejected {next(iter(values.values()))}")
+        if server["transport"] == "stdio":
+            assert configured.env == {"TOKEN": _TOKEN}
+        else:
+            assert configured.headers == {"Authorization": f"Bearer {_TOKEN}"}
+        raise RuntimeError(failure)
 
     monkeypatch.setattr("ursa.util.mcp.start_mcp_client", reject)
-    output = json.dumps(check_mcp_servers(DoctorContext(config)).as_dict())
-    assert _TOKEN not in output
-    assert "rejected [REDACTED]" in output
+    result = check_mcp_server("tools", config.mcp_servers["tools"])
+    assert result.status is CheckStatus.ERROR
+    if server["transport"] == "stdio" and failure.startswith("Rejected"):
+        expected = "Rejected Bearer [REDACTED] ([REDACTED])"
+    assert result.message == expected
 
 
 def test_invalid_literal_secret_is_not_echoed(monkeypatch, tmp_path, capsys):

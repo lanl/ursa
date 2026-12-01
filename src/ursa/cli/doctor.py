@@ -8,7 +8,7 @@ import asyncio
 import json
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import InitVar, dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import IntEnum
 from json import JSONDecodeError
 from pathlib import Path
@@ -29,7 +29,11 @@ from ursa.util.health import (
     probe_mcp_server,
     run_probe_with_deadline,
 )
-from ursa.util.secrets import SecretReference, SecretTemplate
+from ursa.util.secrets import (
+    SecretReference,
+    SecretTemplate,
+    config_secret_redactor,
+)
 
 _FAILURES = (Exception, SystemExit, asyncio.CancelledError)
 
@@ -68,19 +72,12 @@ class CheckResult:
     status: CheckStatus
     message: str | BaseException | None = None
     checks: tuple[CheckResult, ...] = ()
-    secrets: InitVar[Sequence[str]] = ()
 
-    def __post_init__(self, secrets: Sequence[str]) -> None:
-        message = (
-            _exception_message(self.message)
-            if isinstance(self.message, BaseException)
-            else self.message
-        )
-        if isinstance(message, str):
-            for secret in sorted(set(secrets), key=len, reverse=True):
-                if secret:
-                    message = message.replace(secret, "[REDACTED]")
-        object.__setattr__(self, "message", message)
+    def __post_init__(self) -> None:
+        if isinstance(self.message, BaseException):
+            object.__setattr__(
+                self, "message", _exception_message(self.message)
+            )
 
     @classmethod
     def group(
@@ -122,6 +119,34 @@ class DoctorContext:
     )
 
 
+def _redact_report(
+    report: CheckResult,
+    config: Any,
+    *,
+    context: DoctorContext | None = None,
+) -> CheckResult:
+    context = context or DoctorContext(None)
+    redact = config_secret_redactor(
+        config,
+        default_username=report.name,
+        resolve=lambda reference, username: _resolve_secret(
+            context, reference, username
+        ),
+    )
+
+    def visit(result: CheckResult) -> CheckResult:
+        return replace(
+            result,
+            name=redact(result.name),
+            message=redact(result.message)
+            if isinstance(result.message, str)
+            else result.message,
+            checks=tuple(visit(child) for child in result.checks),
+        )
+
+    return visit(report)
+
+
 def _unavailable(name: str) -> CheckResult:
     return CheckResult(
         name, CheckStatus.WARN, "Skipped: URSA configuration is unavailable"
@@ -132,18 +157,17 @@ def _attempt(
     name: str,
     probe: Callable[..., Any],
     *args: Any,
-    secrets: Sequence[str] = (),
     timeout: float = PROBE_TIMEOUT_SECONDS,
     failure_message: Callable[[str], str] | None = None,
 ) -> CheckResult:
     try:
         message = run_probe_with_deadline(probe, *args, timeout=timeout)
-        return CheckResult(name, CheckStatus.OK, message, secrets=secrets)
+        return CheckResult(name, CheckStatus.OK, message)
     except _FAILURES as exc:
         message = _exception_message(exc)
         if failure_message is not None:
             message = failure_message(message)
-        return CheckResult(name, CheckStatus.ERROR, message, secrets=secrets)
+        return CheckResult(name, CheckStatus.ERROR, message)
 
 
 def _mcp_failure_message(message: str) -> str:
@@ -171,37 +195,48 @@ def check_inference_provider(
     config: Any,
     *,
     require_models: bool = False,
-    secrets: Sequence[str] = (),
     timeout: float = PROBE_TIMEOUT_SECONDS,
 ) -> CheckResult:
     """Check one resolved inference-provider configuration."""
-    return _attempt(
-        name,
-        probe_inference_provider,
-        config,
-        require_models,
-        secrets=secrets,
-        timeout=timeout,
-    )
+    context = DoctorContext(None)
+    try:
+        config = _resolve_api_key(context, config, name)
+    except _FAILURES as exc:
+        result = CheckResult(name, CheckStatus.ERROR, exc)
+    else:
+        result = _attempt(
+            name,
+            probe_inference_provider,
+            config,
+            require_models,
+            timeout=timeout,
+        )
+    return _redact_report(result, config, context=context)
 
 
 def check_mcp_server(
     name: str,
     server: Any,
     *,
-    secrets: Sequence[str] = (),
     timeout: float = PROBE_TIMEOUT_SECONDS,
 ) -> CheckResult:
     """Check one resolved MCP-server configuration."""
-    return _attempt(
-        name,
-        probe_mcp_server,
-        name,
-        server,
-        secrets=secrets,
-        timeout=timeout,
-        failure_message=_mcp_failure_message,
-    )
+    context = DoctorContext(None)
+    original = server
+    try:
+        server = _resolve_mcp_server(context, name, server)
+    except _FAILURES as exc:
+        result = CheckResult(name, CheckStatus.ERROR, exc)
+    else:
+        result = _attempt(
+            name,
+            probe_mcp_server,
+            name,
+            server,
+            timeout=timeout,
+            failure_message=_mcp_failure_message,
+        )
+    return _redact_report(result, original, context=context)
 
 
 def _resolve_secret(
@@ -236,43 +271,28 @@ def _resolve_secret(
 
 def _resolve_api_key(
     context: DoctorContext, config: Any, username: str | None
-) -> tuple[Any, tuple[str, ...]]:
+) -> Any:
     key = getattr(config, "api_key", None)
     if isinstance(key, SecretReference):
         value = _resolve_secret(context, key, username)
-        return config.model_copy(update={"api_key": SecretStr(value)}), (value,)
-    return (
-        (config, (key.get_secret_value(),))
-        if isinstance(key, SecretStr)
-        else (config, ())
-    )
+        return config.model_copy(update={"api_key": SecretStr(value)})
+    return config
 
 
-def _resolve_mcp_server(
-    context: DoctorContext, name: str, server: Any
-) -> tuple[Any, tuple[str, ...]]:
+def _resolve_mcp_server(context: DoctorContext, name: str, server: Any) -> Any:
     from ursa.util.mcp import parse_server_parameters
 
     server = parse_server_parameters(server)
-    environment = getattr(server, "env", None)
-    secrets = (
-        [value for value in environment.values() if isinstance(value, str)]
-        if isinstance(environment, Mapping)
-        else []
-    )
     headers = getattr(server, "headers", None)
     if not isinstance(headers, Mapping):
-        return server, tuple(secrets)
+        return server
     resolved = dict(headers)
     for header, value in headers.items():
         reference = SecretTemplate.maybe_validate(value)
         if isinstance(reference, SecretTemplate):
             secret = _resolve_secret(context, reference, name)
-            resolved[header] = rendered = reference.template % secret
-            secrets.extend((secret, rendered))
-        elif isinstance(value, str):
-            secrets.append(value)
-    return server.model_copy(update={"headers": resolved}), tuple(secrets)
+            resolved[header] = reference.template % secret
+    return server.model_copy(update={"headers": resolved})
 
 
 def check_configuration(context: DoctorContext) -> CheckResult:
@@ -292,7 +312,7 @@ def _check_entries(
     context: DoctorContext,
     title: str,
     entries: Mapping[str, Any],
-    resolve: Callable[[DoctorContext, str, Any], tuple[Any, tuple[str, ...]]],
+    resolve: Callable[[DoctorContext, str, Any], Any],
     probe: Callable[..., Any],
     empty: tuple[CheckStatus, str],
     *,
@@ -304,13 +324,12 @@ def _check_entries(
     checks = []
     for name, value in entries.items():
         try:
-            value, secrets = resolve(context, name, value)
+            value = resolve(context, name, value)
             args = (name, value) if named else (value,)
             result = _attempt(
                 name,
                 probe,
                 *args,
-                secrets=secrets,
                 failure_message=failure_message,
             )
         except _FAILURES as exc:
@@ -351,11 +370,11 @@ def _check_model(
 ) -> CheckResult:
     label = config.pretty_repr(short=True)
     try:
-        config, secrets = _resolve_api_key(
+        config = _resolve_api_key(
             context, config, config.inference_provider or config.model_provider
         )
         checks = [
-            _attempt(name or label, probe, config, *args, secrets=secrets)
+            _attempt(name or label, probe, config, *args)
             for name, probe, args in probes
         ]
         result = (
@@ -436,7 +455,9 @@ def build_report(
         except _FAILURES as exc:
             result = CheckResult(check.__name__, CheckStatus.ERROR, exc)
         results.append(result)
-    return CheckResult.group("URSA Doctor", results)
+    return _redact_report(
+        CheckResult.group("URSA Doctor", results), config, context=context
+    )
 
 
 def build_report_from_path(path: Path) -> CheckResult:

@@ -52,7 +52,11 @@ from ursa.util.health import (
     run_probe_with_deadline,
 )
 from ursa.util.http import inject_truststore_into_ssl
-from ursa.util.secrets import SecretReference, keyring_usernames
+from ursa.util.secrets import (
+    SecretReference,
+    config_secret_redactor,
+    keyring_usernames,
+)
 
 __all__ = ["SetupError"]
 _Path = Path | None
@@ -88,22 +92,15 @@ def _friendly(error: BaseException | str, mcp: bool = False) -> str:
 
 
 def _probe_entry(candidate: EntryCandidate) -> CheckResult:
-    secrets = (
-        (candidate.credential.pending,)
-        if candidate.credential.pending is not None
-        else ()
-    )
     if candidate.kind == "provider":
         return check_inference_provider(
             candidate.name,
             candidate.runtime,
             require_models=True,
-            secrets=secrets,
         )
     return check_mcp_server(
         candidate.name,
         candidate.runtime,
-        secrets=secrets,
         timeout=15,
     )
 
@@ -380,7 +377,8 @@ class SetupApp(App[SetupAction]):
                 await asyncio.to_thread(_probe_model, model, providers)
             except Exception as exc:
                 valid = False
-                message = _friendly(exc)
+                redact = config_secret_redactor((model, providers))
+                message = redact(_friendly(exc))
                 status = f"✗ {label.capitalize()}: {message}"
                 self.notify(message, severity="error", markup=False)
             else:

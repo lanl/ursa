@@ -1,5 +1,5 @@
 from threading import Event
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import yaml
@@ -484,6 +484,26 @@ async def test_model_page_validates_both_models(monkeypatch, app):
         ("embedding-model", "vectors", "pending-secret"),
     ]
     assert app.page == "mcp"
+
+
+async def test_model_validation_redacts_pending_config_credentials(
+    monkeypatch, app
+):
+    app.config = configured_config()
+    app.pending["company"] = "pending-secret"
+
+    def reject(_model, providers):
+        token = providers["company"].api_key.get_secret_value()
+        raise RuntimeError(f"Provider rejected {token}")
+
+    monkeypatch.setattr("ursa.cli.setup.setup._probe_model", reject)
+    monkeypatch.setattr(app, "_prepare_models", AsyncMock())
+    async with app.run_test(size=(120, 42)):
+        await app._validate_models()
+        message = str(app.query_one("#model-validation-status", Static).content)
+        assert "pending-secret" not in message
+        assert "Provider rejected [REDACTED]" in message
+        assert not app.models_valid
 
 
 async def test_back_cancels_model_validation(monkeypatch, app):

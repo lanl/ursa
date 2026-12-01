@@ -1,18 +1,22 @@
 import asyncio
 import logging
 import os
+import socket
 import ssl
 import subprocess
 import sys
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 
+import httpx
 import pytest
 import truststore
 
 from ursa.util.health import (
     probe_chat_tool_use,
     probe_embedding_model,
+    probe_inference_provider,
     run_probe_with_deadline,
 )
 
@@ -74,6 +78,97 @@ def test_probe_suppresses_child_process_output(capfd):
     captured = capfd.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+def _provider_error(kind):
+    from openai import APIConnectionError, APITimeoutError, AuthenticationError
+
+    request = httpx.Request("GET", "https://provider.test/models")
+    if kind == "auth":
+        return AuthenticationError(
+            "Opaque SDK error",
+            response=httpx.Response(401, request=request),
+            body=None,
+        )
+    if kind in {"permission", "rate_limit", "server"}:
+        status = {"permission": 403, "rate_limit": 429, "server": 500}[kind]
+        return httpx.HTTPStatusError(
+            "Opaque HTTP error",
+            request=request,
+            response=httpx.Response(status, request=request),
+        )
+    if kind == "google_auth":
+        from google.genai.errors import ClientError
+
+        return ClientError(401, {"message": "Opaque SDK error"})
+    if kind == "connect":
+        return APIConnectionError(request=request)
+    if kind == "tls":
+        return ssl.SSLCertVerificationError("Certificate verification failed")
+    if kind == "dns":
+        return socket.gaierror("Name resolution failed")
+    if kind == "timeout":
+        return httpx.ConnectTimeout("Could not connect to port 401")
+    if kind == "sdk_timeout":
+        return APITimeoutError(request=request)
+    if kind == "wrapped":
+        error = RuntimeError("Request failed")
+        error.__cause__ = httpx.ConnectError("Could not connect to port 401")
+        return error
+    return RuntimeError("Unexpected response for request 40123")
+
+
+def _provider_failure(kind):
+    with patch(
+        "ursa.util.inference_providers.list_provider_models",
+        side_effect=_provider_error(kind),
+    ):
+        return probe_inference_provider(SimpleNamespace())
+
+
+@pytest.mark.parametrize(
+    "kind, message",
+    [
+        ("auth", "Authentication failed"),
+        ("google_auth", "Authentication failed"),
+        ("permission", "Access denied"),
+        ("connect", "Could not connect to the provider"),
+        ("tls", "Could not connect to the provider"),
+        ("dns", "Could not connect to the provider"),
+        ("wrapped", "Could not connect to the provider"),
+        ("timeout", "provider connection timed out"),
+        ("sdk_timeout", "provider connection timed out"),
+    ],
+)
+def test_provider_probe_distinguishes_authentication_and_connection(
+    kind, message
+):
+    with pytest.raises(ValueError, match=message) as captured:
+        _provider_failure(kind)
+    assert captured.value.__context__ is None
+
+
+@pytest.mark.parametrize("kind", ["rate_limit", "server", "unexpected"])
+def test_provider_probe_preserves_other_errors(kind):
+    error = _provider_error(kind)
+    with patch(
+        "ursa.util.inference_providers.list_provider_models", side_effect=error
+    ):
+        with pytest.raises(type(error)) as captured:
+            probe_inference_provider(SimpleNamespace())
+    assert captured.value is error
+
+
+@pytest.mark.parametrize(
+    "kind, message",
+    [
+        ("auth", "Authentication failed"),
+        ("connect", "Could not connect to the provider"),
+    ],
+)
+def test_provider_failure_classification_survives_subprocess(kind, message):
+    with pytest.raises(RuntimeError, match=message):
+        run_probe_with_deadline(_provider_failure, kind, timeout=10)
 
 
 def _embedding_failure(error):
