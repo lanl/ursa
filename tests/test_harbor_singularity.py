@@ -997,12 +997,33 @@ async def test_agent_layer_is_read_only_during_seeding_and_below_trial_overlay(
     environment._cleanup_staging()
 
 
-async def test_start_failure_cleans_runtime_workdir(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    ("runtime", "apptainer_override", "expected"),
+    [
+        ("apptainer", True, "apptainer"),
+        ("apptainer", False, "singularity"),
+        ("singularity", True, "singularity"),
+    ],
+)
+async def test_start_uses_runtime_scratch_and_cleans_up_on_failure(
+    tmp_path, monkeypatch, runtime, apptainer_override, expected
+):
     environment = _environment(tmp_path)
+    environment._runtime_path = f"/usr/bin/{runtime}"
+    for name in ("apptainer", "singularity"):
+        directory = tmp_path / name
+        directory.mkdir()
+        monkeypatch.setenv(f"{name.upper()}_TMPDIR", str(directory))
+    if not apptainer_override:
+        monkeypatch.delenv("APPTAINER_TMPDIR")
     roots = []
 
     async def fail_seed():
-        roots.append(environment._runtime_workdir_root)
+        roots.extend([
+            environment._runtime_workdir_root,
+            environment._scratch_dir,
+        ])
+        assert all(root.parent == tmp_path / expected for root in roots)
         raise RuntimeError("seed failed")
 
     monkeypatch.setattr(
@@ -1012,8 +1033,9 @@ async def test_start_failure_cleans_runtime_workdir(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="seed failed"):
         await environment.start(force_build=False)
 
-    assert len(roots) == 1 and roots[0] is not None and not roots[0].exists()
+    assert len(roots) == 2 and all(not root.exists() for root in roots)
     assert environment._runtime_workdir_root is None
+    assert environment._scratch_dir is None
 
 
 @pytest.mark.parametrize("user", [0, "0", "root"])

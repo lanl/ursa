@@ -2589,7 +2589,10 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
                 )
             self._prepare_runtime_workdir()
             self._scratch_dir = Path(
-                tempfile.mkdtemp(prefix="ursa-harbor-singularity-")
+                tempfile.mkdtemp(
+                    prefix="ursa-harbor-singularity-",
+                    dir=self._runtime_tempdir(),
+                )
             )
             self._scratch_dir.chmod(0o700)
             self._staging_dir = self._scratch_dir / "staging"
@@ -2632,6 +2635,13 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
             await self._await_cleanup(self._cleanup_failed_start())
             raise
 
+    def _runtime_tempdir(self) -> str | None:
+        # Keep writable overlays off shared archive/download filesystems.
+        if Path(self._instance_runtime()).name == "apptainer":
+            if directory := os.environ.get("APPTAINER_TMPDIR"):
+                return directory
+        return os.environ.get("SINGULARITY_TMPDIR") or None
+
     def _prepare_runtime_workdir(self) -> None:
         if self._runtime_workdir_temp is not None:
             raise RuntimeError(
@@ -2639,6 +2649,7 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
             )
         temporary = tempfile.TemporaryDirectory(
             prefix="ursa-harbor-singularity-workdir-",
+            dir=self._runtime_tempdir(),
             ignore_cleanup_errors=True,
             delete=False,
         )

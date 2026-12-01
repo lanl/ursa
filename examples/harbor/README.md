@@ -125,6 +125,10 @@ With Apptainer fakeroot, writable overlays are created by
 container's user namespace. Overlay size follows `[environment].storage_mb`
 (default 1024 MiB); Apptainer requires at least 64 MiB. Singularity and runs
 without fakeroot retain the host-created ext3 overlay.
+Runtime overlays and work directories honor `APPTAINER_TMPDIR` (with
+`SINGULARITY_TMPDIR` as a fallback), or `SINGULARITY_TMPDIR` for Singularity,
+before the system temporary directory. Point these at node-local storage on
+HPC systems; download archives can still use a shared `TMPDIR`.
 
 Validate tasks against URSA's Singularity constraints, or warm the SIF cache,
 without running an agent:
