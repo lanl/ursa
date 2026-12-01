@@ -2010,6 +2010,15 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#retrieving-history-as-json-from-ursa-tui" class="md-nav__link">
+    <span class="md-ellipsis">
+      Retrieving history as json from ursa TUI
+    </span>
+  </a>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -2078,6 +2087,19 @@ processes or sessions.</p>
 <p>The parent agent owns the workspace, thread, callbacks, telemetry, checkpointer,
 and store. Its planner and executor nodes inherit those resources; do not
 construct or inject separate child agents.</p>
+<h2 id="retrieving-history-as-json-from-ursa-tui">Retrieving history as json from <code>ursa</code> TUI<a class="headerlink" href="#retrieving-history-as-json-from-ursa-tui" title="Permanent link">&para;</a></h2>
+<p>You can retrieve <code>ursa</code> history for named sessions as follows:</p>
+<p>Launch <code>ursa</code> as a named session (<code>foo</code>):</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>ursa<span class="w"> </span>--name<span class="w"> </span>foo
+</code></pre></div>
+<p>Type a message</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>&gt;<span class="w"> </span>Hello!<span class="w"> </span>How<span class="w"> </span>are<span class="w"> </span>you
+</code></pre></div>
+<p>Then, wait for the response.</p>
+<p>You can retrieve the history via:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>ursa<span class="w"> </span><span class="nb">history</span><span class="w"> </span>--name<span class="w"> </span>foo
+</code></pre></div>
+<p>Optionally, you can provide a group name via <code>--group</code>.</p>
 
 
 
