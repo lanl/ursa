@@ -605,6 +605,8 @@ async def _ursa_agent_factory(
             "rag_tool_embedding": embedding,
             **agent_kwargs,
         }
+    if agent_kwargs.get("rerank") == "embedding":
+        agent_kwargs.setdefault("rerank_embedding", embedding)
     try:
         agent = await asyncio.to_thread(
             agent_class,
