@@ -10,7 +10,7 @@ async def test_arxiv_embedding_rerank_uses_configured_embedding(
     config = UrsaConfig(
         workspace=tmp_path,
         llm_model={"model": "fake:chat"},
-        emb_model={"model": "fake:embedding"},
+        emb_model={"model": "fake:embedding", "model_provider": "openai"},
         agent_config={"arxiv": {"rerank": "embedding"}},
     )
     model = object()
