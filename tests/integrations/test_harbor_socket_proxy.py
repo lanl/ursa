@@ -646,12 +646,20 @@ async def test_build_proxy_auth_remote_dns_and_cleanup(
     assert os.environ["HTTPS_PROXY"] == "http://unreachable.invalid:1"
 
 
-async def test_build_waits_for_delayed_proxy(monkeypatch):
+@pytest.mark.parametrize("build_proxy", [False, True])
+async def test_startup_waits_for_delayed_proxy(
+    tmp_path, monkeypatch, build_proxy
+):
     monkeypatch.setenv("URSA_HARBOR_PROXY_WAIT_TIMEOUT", "3")
     started = asyncio.Event()
 
     async def build(url):
-        async with network_proxy.build_environment(url):
+        context = (
+            network_proxy.build_environment(url)
+            if build_proxy
+            else host_server(tmp_path / "host.sock", None, upstream_proxy=url)
+        )
+        async with context:
             started.set()
 
     async def accept(reader, writer):
@@ -673,8 +681,9 @@ async def test_build_waits_for_delayed_proxy(monkeypatch):
 
 
 @pytest.mark.parametrize("cancelled", [False, True])
-async def test_build_proxy_wait_is_bounded_and_sanitized(
-    monkeypatch, caplog, cancelled
+@pytest.mark.parametrize("build_proxy", [False, True])
+async def test_proxy_wait_is_bounded_and_sanitized(
+    tmp_path, monkeypatch, caplog, cancelled, build_proxy
 ):
     monkeypatch.setenv("URSA_HARBOR_PROXY_WAIT_TIMEOUT", "0.1")
     with socket.socket() as listener:
@@ -682,10 +691,16 @@ async def test_build_proxy_wait_is_bounded_and_sanitized(
         port = listener.getsockname()[1]
 
         async def build():
-            async with network_proxy.build_environment(
-                f"socks5://user:private-password@127.0.0.1:{port}"
-            ):
-                pytest.fail("Build started without a proxy")
+            url = f"socks5://user:private-password@127.0.0.1:{port}"
+            context = (
+                network_proxy.build_environment(url)
+                if build_proxy
+                else host_server(
+                    tmp_path / "host.sock", None, upstream_proxy=url
+                )
+            )
+            async with context:
+                pytest.fail("Started without a proxy")
 
         task = asyncio.create_task(build())
         if cancelled:
@@ -851,7 +866,9 @@ async def test_socks_failures_never_fall_back_to_direct_access(
             await writer.wait_closed()
         assert contacted == []
         if failure == "policy":
-            assert calls == []
+            assert not any(
+                calls
+            )  # Only the listener readiness probe is allowed.
 
 
 @pytest.mark.parametrize("host", ["only-at-proxy.invalid", "127.0.0.1", "::1"])
@@ -992,7 +1009,9 @@ async def test_socks_reset_during_negotiation_returns_502(
     reset = asyncio.Event()
 
     async def reset_connection(reader, writer):
-        await reader.readexactly(2)
+        if not await reader.read(2):
+            await network_proxy.close(writer)
+            return
         writer.get_extra_info("socket").setsockopt(
             socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
         )

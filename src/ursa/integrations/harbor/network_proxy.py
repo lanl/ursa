@@ -167,7 +167,7 @@ class SocksProxy:
         self.url = parsed._replace(scheme="socks5").geturl()
 
     async def wait_until_ready(self):
-        """Wait for a tunnel's listener before starting any build subprocess."""
+        """Wait for the tunnel's listener before exposing its HTTP proxy."""
         setting = "URSA_HARBOR_PROXY_WAIT_TIMEOUT"
         try:
             timeout = float(os.environ.get(setting, "120"))
@@ -424,6 +424,7 @@ async def _serve_proxy(
     if socks_proxy:
         from httpx_socks import AsyncProxyTransport
 
+        await socks_proxy.wait_until_ready()
         transport = AsyncProxyTransport.from_url(
             socks_proxy.url, rdns=True, **options
         )
@@ -474,7 +475,6 @@ async def build_environment(upstream_proxy):
     if not upstream_proxy:
         yield None
         return
-    await SocksProxy(upstream_proxy).wait_until_ready()
     token = secrets.token_urlsafe(32)
     authorization = b"Basic " + base64.b64encode(f"ursa:{token}".encode())
     listen = partial(

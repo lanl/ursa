@@ -26,6 +26,15 @@ from ursa.integrations.harbor.singularity import (
 )
 
 
+@pytest.fixture
+def mock_proxy_readiness(monkeypatch):
+    monkeypatch.setattr(
+        harbor_singularity.network_proxy.SocksProxy,
+        "wait_until_ready",
+        AsyncMock(),
+    )
+
+
 def _environment(
     tmp_path: Path,
     *,
@@ -1290,7 +1299,7 @@ def test_instance_list_parser(output: bytes, expected: set[str] | None):
 @pytest.mark.parametrize("mode", ["allowlist", "inferred", "public"])
 @pytest.mark.parametrize("fail_bridge", [False, True])
 async def test_proxy_automatically_routes_and_revokes_phase_access(
-    tmp_path, monkeypatch, mode, fail_bridge
+    tmp_path, monkeypatch, mode, fail_bridge, mock_proxy_readiness
 ):
     from harbor.trial.network_policy import (
         add_inference_hosts,
@@ -1444,7 +1453,7 @@ def test_public_socks_rejects_compose_sidecars(tmp_path):
 
 @pytest.mark.parametrize("public", [False, True])
 async def test_compose_proxy_mount_is_removed_when_policy_changes(
-    tmp_path, public
+    tmp_path, public, mock_proxy_readiness
 ):
     environment = _environment(
         tmp_path,
@@ -1491,7 +1500,7 @@ async def test_compose_proxy_mount_is_removed_when_policy_changes(
 
 @pytest.mark.parametrize("public", [False, True])
 async def test_model_forwards_are_scoped_to_policy_and_preserve_url_identity(
-    tmp_path, monkeypatch, public
+    tmp_path, monkeypatch, public, mock_proxy_readiness
 ):
     environment = _environment(
         tmp_path,
@@ -1550,7 +1559,7 @@ async def test_model_forwards_are_scoped_to_policy_and_preserve_url_identity(
 )
 @pytest.mark.parametrize("mode", list(NetworkMode))
 async def test_upstream_socks_stays_on_host_and_explicit_setting_wins(
-    tmp_path, monkeypatch, override, mode
+    tmp_path, monkeypatch, override, mode, mock_proxy_readiness
 ):
     upstream = "socks5h://environment:secret@127.0.0.1:1080"
     monkeypatch.setenv("URSA_HARBOR_UPSTREAM_PROXY", upstream)

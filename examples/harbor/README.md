@@ -405,10 +405,10 @@ Builds use a temporary authenticated HTTP proxy bound to host loopback. Buildah
 and Podman `RUN` steps use host networking to reach it; Podman is forced into
 local mode. Proxy environment variables are passed only to build subprocesses,
 with `NO_PROXY=localhost,127.0.0.1,::1` so local services stay local, and the
-listener is removed on completion or failure. Before starting a proxied build
-operation, URSA waits up to 120 seconds for the SOCKS listener to accept a
+listener is removed on completion or failure. Before starting a build or runtime
+proxy, URSA waits up to 120 seconds for the SOCKS listener to accept a
 connection. Set `URSA_HARBOR_PROXY_WAIT_TIMEOUT` to change this deadline in
-seconds; expiration fails the operation before launching its build subprocess.
+seconds; expiration fails startup before exposing an unusable proxy.
 SOCKS authentication and destination connections retain their 10-second timeout.
 These build settings route proxy-aware HTTP/HTTPS clients; they do not enforce
 the runtime sandbox's network isolation or allowlist. Image preparation can
