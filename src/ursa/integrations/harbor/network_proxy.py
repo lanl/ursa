@@ -221,11 +221,17 @@ class HostProxy:
     """Forward HTTP(S); allowed_hosts=None explicitly permits any destination."""
 
     def __init__(
-        self, transport, allowed_hosts, socks_proxy=None, authorization=None
+        self,
+        transport,
+        allowed_hosts,
+        socks_proxy=None,
+        authorization=None,
+        local_targets=(),
     ):
         self.transport = transport
         self.allowed_hosts = allowed_hosts
         self.authorization = authorization
+        self.local_targets = local_targets
         self.connect = (
             socks_proxy.connect if socks_proxy else asyncio.open_connection
         )
@@ -322,8 +328,14 @@ class HostProxy:
                 await reject(403, b"Destination is not allowlisted\n")
                 return
             if method == "CONNECT":
+                # Registered model forwards terminate on this host.
+                connect = (
+                    asyncio.open_connection
+                    if endpoint in self.local_targets
+                    else self.connect
+                )
                 peer_reader, peer_writer = await asyncio.wait_for(
-                    self.connect(*endpoint), timeout=CONNECT_TIMEOUT
+                    connect(*endpoint), timeout=CONNECT_TIMEOUT
                 )
                 try:
                     writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -415,7 +427,12 @@ class HostProxy:
 
 @contextlib.asynccontextmanager
 async def _serve_proxy(
-    listen, allowed_hosts, upstream_proxy, *, authorization=None
+    listen,
+    allowed_hosts,
+    upstream_proxy,
+    *,
+    authorization=None,
+    local_targets=(),
 ):
     import httpx
 
@@ -432,7 +449,11 @@ async def _serve_proxy(
         transport = httpx.AsyncHTTPTransport(**options)
     async with transport:
         proxy = HostProxy(
-            transport, allowed_hosts, socks_proxy, authorization=authorization
+            transport,
+            allowed_hosts,
+            socks_proxy,
+            authorization=authorization,
+            local_targets=local_targets,
         )
         server = await listen(proxy.handle)
         try:
@@ -446,7 +467,9 @@ async def _serve_proxy(
 
 
 @contextlib.asynccontextmanager
-async def host_server(socket_path: Path, allowed_hosts, *, upstream_proxy=None):
+async def host_server(
+    socket_path: Path, allowed_hosts, *, upstream_proxy=None, local_targets=()
+):
     socket_path = socket_path.absolute()
     socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     parent = socket_path.parent.stat()
@@ -455,7 +478,9 @@ async def host_server(socket_path: Path, allowed_hosts, *, upstream_proxy=None):
     if socket_path.exists() or socket_path.is_symlink():
         raise FileExistsError(socket_path)
     listen = partial(asyncio.start_unix_server, path=socket_path, limit=65536)
-    async with _serve_proxy(listen, allowed_hosts, upstream_proxy) as server:
+    async with _serve_proxy(
+        listen, allowed_hosts, upstream_proxy, local_targets=local_targets
+    ) as server:
         os.chmod(socket_path, 0o600)
         inode = socket_path.stat().st_ino
         try:

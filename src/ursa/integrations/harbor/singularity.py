@@ -2372,6 +2372,7 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
                 Path(self._proxy_temp.name) / "host.sock",
                 allowed_hosts=self._proxy_allowed_hosts(policy),
                 upstream_proxy=self._upstream_proxy,
+                local_targets=self._model_forwards.keys(),
             )
         )
 

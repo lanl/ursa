@@ -388,7 +388,10 @@ async def test_shutdown_aborts_output_when_client_stops_reading(
             await writer.wait_closed()
 
 
-async def test_dedicated_model_forward_preserves_stream_bytes(tmp_path):
+@pytest.mark.parametrize("proxied", [False, True])
+async def test_dedicated_model_forward_preserves_stream_bytes(
+    tmp_path, proxied
+):
     async def echo(reader, writer):
         try:
             writer.write((await reader.read()).upper())
@@ -398,13 +401,23 @@ async def test_dedicated_model_forward_preserves_stream_bytes(tmp_path):
             await writer.wait_closed()
 
     peer = await asyncio.start_server(echo, "127.0.0.1", 0)
-    target = f"127.0.0.1:{peer.sockets[0].getsockname()[1]}"
+    endpoint = ("127.0.0.1", peer.sockets[0].getsockname()[1])
+    target = f"{endpoint[0]}:{endpoint[1]}"
     path = tmp_path / "host.sock"
+    local_targets = set()
     async with (
         peer,
-        host_server(path, ["127.0.0.1"]),
+        socks_server(reject=True) as (socks, calls),
+        host_server(
+            path,
+            ["127.0.0.1"],
+            upstream_proxy=socks if proxied else None,
+            local_targets=local_targets,
+        ),
         bridge_server(path, target=target) as bridge,
     ):
+        # Model forwards are registered after the general proxy starts.
+        local_targets.add(endpoint)
         reader, writer = await asyncio.open_connection(
             *bridge.sockets[0].getsockname()
         )
@@ -414,6 +427,18 @@ async def test_dedicated_model_forward_preserves_stream_bytes(tmp_path):
         assert await asyncio.wait_for(reader.read(), 2) == b"TLS-OR-HTTP"
         writer.close()
         await writer.wait_closed()
+        assert not any(calls)
+        if proxied:
+            local_targets.clear()
+            reader, writer = await asyncio.open_connection(
+                *bridge.sockets[0].getsockname()
+            )
+            writer.write(b"must-use-socks")
+            await writer.drain()
+            assert await asyncio.wait_for(reader.read(), 2) == b""
+            writer.close()
+            await writer.wait_closed()
+            assert calls[-1] == endpoint
 
 
 @asynccontextmanager

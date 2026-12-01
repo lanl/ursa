@@ -1581,6 +1581,7 @@ async def test_upstream_socks_stays_on_host_and_explicit_setting_wins(
         ):
             assert host_server.call_args.kwargs == {
                 "upstream_proxy": expected,
+                "local_targets": environment._model_forwards.keys(),
                 "allowed_hosts": None
                 if mode == NetworkMode.PUBLIC
                 else ["example.com"],

@@ -354,6 +354,8 @@ For model APIs on the host's loopback interface, the URSA adapter and the Goose,
 Claude Code, and Codex adapters listed above automatically create dedicated
 forwards and substitute their ports in the runtime model URLs. Use those
 adapters even without an install cache when connecting to host-local models.
+These registered model forwards connect directly to the container host, even
+when other traffic uses an upstream SOCKS proxy.
 The forwards preserve API paths, TLS certificate verification, and streaming;
 unrelated container-local services continue to work. Each phase gets fresh
 forwards under its current allowlist.
