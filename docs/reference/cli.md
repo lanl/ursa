@@ -109,9 +109,9 @@ Files are applied in the order supplied; glob patterns such as
 `*.patch` expand in filename order (including quoted patterns). To select the
 base automatically, include `base-commit` metadata with
 [`git format-patch --base=<commit>`](https://git-scm.com/docs/git-format-patch#_base_tree_information).
-Otherwise URSA tries the parent of the first format-patch commit if that commit
-is available in the repository. When neither is available (as with a plain
-diff), it uses the existing Git ref or the repository's default branch.
+Otherwise, if the first patch is format-patch output, URSA tries its commit's
+parent when that commit is available in the repository. When neither is available
+(as with a plain diff), it uses the existing Git ref or the repository's default branch.
 `--ref` always overrides automatic selection. `--version` cannot be combined
 with `--git-repo` or `--patch`.
 

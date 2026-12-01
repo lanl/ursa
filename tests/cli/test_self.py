@@ -268,7 +268,15 @@ def _checkout_from_requirement(requirement: str) -> Path:
 
 @pytest.mark.parametrize(
     "kind",
-    ["base-metadata", "commit-header", "diff", "explicit-ref", "mbox", "glob"],
+    [
+        "base-metadata",
+        "commit-header",
+        "diff",
+        "explicit-ref",
+        "mbox",
+        "glob",
+        "mixed",
+    ],
 )
 def test_patch_checkout_uses_base_and_applies_in_order(
     isolated_uv_tool, patch_repository, tmp_path, monkeypatch, capsys, kind
@@ -307,6 +315,14 @@ def test_patch_checkout_uses_base_and_applies_in_order(
             _git(repository, "diff", "--binary", "base", "first"),
             _git(repository, "diff", "--binary", "first", "patches"),
         ]
+        if kind == "mixed":
+            contents[1] = _git(
+                repository,
+                "format-patch",
+                "--stdout",
+                "--no-base",
+                "first..patches",
+            )
         if kind == "explicit-ref":
             arguments += ["--ref", "base"]
     paths = []
@@ -323,8 +339,9 @@ def test_patch_checkout_uses_base_and_applies_in_order(
     else:
         arguments += ["--patch", *paths]
 
-    with pytest.raises(SystemExit, match="0"):
+    with pytest.raises(SystemExit) as exited:
         main(["self", "modify", *arguments, "--extra", "fm", "--with", "tox"])
+    assert exited.value.code == 0
 
     argv = isolated_uv_tool["execv"].call_args.args[1]
     assert argv[-5:-1] == ["--with", "pytest>=8", "--with", "tox"]
@@ -333,7 +350,7 @@ def test_patch_checkout_uses_base_and_applies_in_order(
     assert (checkout / "message.txt").read_text() == "second\n"
     assert (checkout / "new.txt").read_text() == "new file\n"
     assert (checkout / "binary.dat").read_bytes() == bytes(range(256))
-    expected_ref = "main" if kind in {"diff", "glob"} else "base"
+    expected_ref = "main" if kind in {"diff", "glob", "mixed"} else "base"
     assert _git(checkout, "rev-parse", "HEAD") == _git(
         repository, "rev-parse", expected_ref
     )

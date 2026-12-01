@@ -537,7 +537,7 @@ def _git_checkout(
             if not patch:
                 continue
             messages.append((path, patch))
-            if first_commit is None and (
+            if len(messages) == 1 and (
                 match := re.search(
                     rb"^From ([0-9a-f]{40}|[0-9a-f]{64}) Mon Sep 17 00:00:00 2001\r?$",
                     content,
