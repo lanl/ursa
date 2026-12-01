@@ -1016,6 +1016,26 @@ async def test_start_failure_cleans_runtime_workdir(tmp_path, monkeypatch):
     assert environment._runtime_workdir_root is None
 
 
+@pytest.mark.parametrize("user", [0, "0", "root"])
+def test_fakeroot_root_command_does_not_require_setgroups(tmp_path, user):
+    environment = _environment(tmp_path, fakeroot=True)
+    # Emulate a single-UID namespace: switching supplementary groups fails.
+    binary = tmp_path / "su"
+    binary.write_text("#!/bin/sh\necho 'su: cannot set groups' >&2\nexit 1\n")
+    binary.chmod(0o755)
+    command = environment._exec_shell_command(
+        "printf ready", str(tmp_path), user, str(tmp_path / "command.pid")
+    )
+    result = subprocess.run(
+        ["bash", "-c", command],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "ready"
+
+
 async def test_exec_stages_multiline_environment_values(tmp_path, monkeypatch):
     environment = _environment(tmp_path)
     _prepare_started_environment(environment, tmp_path)

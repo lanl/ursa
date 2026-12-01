@@ -2752,6 +2752,10 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
                     requested_user,
                 )
                 self._warned_user_switch_without_fakeroot = True
+        # Fakeroot already runs as UID 0. `su root` needlessly calls setgroups,
+        # which is forbidden in Apptainer's single-UID rootless mapping.
+        if self._fakeroot and resolved_user in (0, "0", "root"):
+            resolved_user = None
         if resolved_user is not None:
             if isinstance(resolved_user, int):
                 user_arg = f"$(getent passwd {resolved_user} | cut -d: -f1)"
