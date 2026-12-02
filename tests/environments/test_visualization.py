@@ -100,6 +100,7 @@ def test_run_with_visualization_records_team_delegation_and_forwards_config(
     assert "pi final" in result["final"]
     manifest = read_environment_run_manifest("default", "team-run")
     assert manifest["status"] == "succeeded"
+    assert manifest["workspace"] == str(team.workspace.resolve())
     events = read_environment_run_events("default", "team-run")
     event_types = {event["event_type"] for event in events}
     assert "topology_declared" in event_types

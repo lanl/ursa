@@ -888,11 +888,13 @@ function durationFromEvents() {
 function workspacePaths() {
   const paths = [];
   const add = (p) => { if (p && typeof p === 'string' && p.startsWith('/')) paths.push(p); };
+  add(manifest.workspace);
   if (manifest.paths) { add(manifest.paths.run_dir); add(manifest.paths.artifacts_dir); add(manifest.paths.logs_dir); }
   for (const e of events) { const p = payload(e); add(p.workspace); add(p.workspace_path); add(p.path); }
   return [...new Set(paths)];
 }
 function likelyWorkspacePath() {
+  if (typeof manifest.workspace === 'string' && manifest.workspace) return manifest.workspace;
   const dirs = workspacePaths().map(p => p.match(/\.[A-Za-z0-9_+-]+$/) ? p.split('/').slice(0,-1).join('/') : p);
   const workspace = dirs.find(p => /workspace/i.test(p));
   return workspace || dirs[0] || '';

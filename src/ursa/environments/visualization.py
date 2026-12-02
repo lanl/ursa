@@ -250,6 +250,7 @@ class EnvironmentEventRecorder(BaseCallbackHandler):
         group: str = "default",
         environment_name: str,
         environment_type: str,
+        workspace: str | Path | None = None,
         run_dir: Path | None = None,
         event_name: str = DEFAULT_EVENT_NAME,
         max_payload_chars: int = DEFAULT_MAX_PAYLOAD_CHARS,
@@ -258,6 +259,11 @@ class EnvironmentEventRecorder(BaseCallbackHandler):
         self.group = validate_group_name(group)
         self.environment_name = environment_name
         self.environment_type = environment_type
+        self.workspace = (
+            str(Path(workspace).expanduser().resolve())
+            if workspace is not None
+            else None
+        )
         self.event_name = event_name
         self.max_payload_chars = max_payload_chars
         if run_dir is None:
@@ -317,6 +323,8 @@ class EnvironmentEventRecorder(BaseCallbackHandler):
             "logs_path": "logs",
         }
         manifest.setdefault("created_at", now)
+        if self.workspace is not None:
+            manifest["workspace"] = self.workspace
         if task is not None:
             manifest["task_preview"] = _preview(task)
             task_path = self.paths.run_dir / "task.json"
@@ -449,6 +457,7 @@ def environment_run_recorder(
             environment, "name", type(environment).__name__
         ),
         environment_type=type(environment).__name__,
+        workspace=getattr(environment, "workspace", None),
         max_payload_chars=max_payload_chars,
     )
     recorder.write_manifest(status="running", task=task)
@@ -498,6 +507,7 @@ async def arun_with_visualization(
             environment, "name", type(environment).__name__
         ),
         environment_type=type(environment).__name__,
+        workspace=getattr(environment, "workspace", None),
         max_payload_chars=max_payload_chars,
     )
     recorder.write_manifest(status="running", task=inputs)
@@ -528,6 +538,7 @@ def run_with_visualization(
             environment, "name", type(environment).__name__
         ),
         environment_type=type(environment).__name__,
+        workspace=getattr(environment, "workspace", None),
         max_payload_chars=max_payload_chars,
     )
     recorder.write_manifest(status="running", task=inputs)
