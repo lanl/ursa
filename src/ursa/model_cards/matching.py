@@ -31,6 +31,7 @@ from ursa.model_cards.schema import (
     ModelCard,
     Recommendation,
     UserRequirements,
+    normalize_io_kind,
 )
 from ursa.model_cards.taxonomy import (
     DOMAINS,
@@ -175,12 +176,23 @@ def score_model(
     if task.score >= 1.0:
         strengths.append(task.detail)
 
+    # DataDescription validates its kind, but objects built with
+    # model_construct or changed by assignment skip validators, and an
+    # unknown kind here raised ValidationError (IOSpec.kind is IOKind).
     have = _io_tokens([
-        IOSpec(name=i.name, description=i.description, kind=i.kind)
+        IOSpec(
+            name=i.name,
+            description=i.description,
+            kind=normalize_io_kind(i.kind),
+        )
         for i in req.inputs
     ])
     want = _io_tokens([
-        IOSpec(name=o.name, description=o.description, kind=o.kind)
+        IOSpec(
+            name=o.name,
+            description=o.description,
+            kind=normalize_io_kind(o.kind),
+        )
         for o in req.outputs
     ])
     model_in, model_out = _io_tokens(card.inputs), _io_tokens(card.outputs)

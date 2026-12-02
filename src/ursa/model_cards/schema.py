@@ -14,9 +14,10 @@ guesses.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+import re
+from typing import Any, Literal, get_args
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 SCHEMA_VERSION = "1.0"
 
@@ -52,6 +53,77 @@ InterfaceKind = Literal[
 ]
 LinkKind = Literal["paper", "code", "docs", "demo", "dataset", "model", "other"]
 FitLevel = Literal["strong", "moderate", "weak", "incompatible"]
+
+IO_KINDS = frozenset(get_args(IOKind))
+# Common words for a data kind that are not IOKind values. Keys are
+# lowercase and singular, with "_" between words.
+_KIND_ALIASES = {
+    "timeseries": "time_series",
+    "series": "time_series",
+    "signal": "time_series",
+    "trace": "time_series",
+    "pointcloud": "point_cloud",
+    "array": "tensor",
+    "ndarray": "tensor",
+    "matrix": "tensor",
+    "grid": "field",
+    "gridded": "field",
+    "number": "scalar",
+    "float": "scalar",
+    "integer": "scalar",
+    "value": "scalar",
+    "list": "vector",
+    "smiles": "molecule",
+    "selfies": "molecule",
+    "compound": "molecule",
+    "protein": "sequence",
+    "peptide": "sequence",
+    "fasta": "sequence",
+    "dna": "sequence",
+    "rna": "sequence",
+    "csv": "table",
+    "tabular": "table",
+    "dataframe": "table",
+    "spreadsheet": "table",
+    "mesh": "graph",
+    "crystal": "structure",
+    "raster": "image",
+    "picture": "image",
+    "photo": "image",
+    "document": "text",
+}
+
+
+def _kind_of(word: str) -> str | None:
+    """The IOKind value that one word names, allowing a plural."""
+    for candidate in (word, word[:-1] if word.endswith("s") else ""):
+        if candidate in IO_KINDS:
+            return candidate
+        if candidate in _KIND_ALIASES:
+            return _KIND_ALIASES[candidate]
+    return None
+
+
+def normalize_io_kind(value: object) -> str | None:
+    """Map a free-form data kind to an IOKind value, or None when it names none.
+
+    An exact kind or a known synonym wins. Otherwise the last word that
+    names a kind decides, since the head noun of an English compound comes
+    last: a "state vector" is a vector and a "scalar field" is a field.
+    """
+    if not isinstance(value, str):
+        return None
+    key = re.sub(r"[\s/-]+", "_", value.strip().lower()).strip("_")
+    if not key:
+        return None
+    kind = _kind_of(key)
+    if kind:
+        return kind
+    for word in reversed(key.split("_")):
+        kind = _kind_of(word)
+        if kind:
+            return kind
+    return None
 
 
 class Evidence(BaseModel):
@@ -409,6 +481,15 @@ class DataDescription(BaseModel):
     path: str | None = Field(
         default=None, description="Workspace path to the data, if given."
     )
+
+    @field_validator("kind", mode="before")
+    @classmethod
+    def _known_kind(cls, value: object) -> str | None:
+        # An LLM fills this field with any string, such as "state_vector".
+        # Ranking copies it into IOSpec, whose kind is the strict IOKind, so
+        # a free-form kind used to raise ValidationError and fail the whole
+        # #fm turn. It now maps to an IOKind value, or to None.
+        return normalize_io_kind(value)
 
 
 class UserRequirements(BaseModel):

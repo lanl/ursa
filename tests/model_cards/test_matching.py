@@ -1,3 +1,5 @@
+import pytest
+
 from tests.agents.utils import RecordingChatModel
 from ursa.model_cards.extract import CardDocument, extract_model_card
 from ursa.model_cards.matching import blend_review, rank_models
@@ -11,6 +13,7 @@ from ursa.model_cards.schema import (
     CardSource,
     ChannelSpec,
     ComputeInfo,
+    DataDescription,
     IOSpec,
     LicenseInfo,
     ModelCard,
@@ -257,3 +260,42 @@ def test_requirements_separate_data_from_compute_and_read_task_verbs():
     assert [i.name for i in req.inputs] == ["ERA5 fields"]
     assert req.gpu_memory_gb == 24.0
     assert heuristic_requirements("I have a GPU cluster.").inputs == []
+
+
+@pytest.mark.parametrize(
+    ("raw", "kind"),
+    [
+        ("vector", "vector"),
+        ("state_vector", "vector"),
+        ("Time series", "time_series"),
+        ("point-clouds", "point_cloud"),
+        ("scalar field", "field"),
+        ("SMILES strings", "molecule"),
+        ("ndarray", "tensor"),
+        ("orbital elements", None),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_data_description_kind_maps_to_a_known_kind(raw, kind):
+    assert DataDescription(name="data", kind=raw).kind == kind
+
+
+def test_free_form_kind_from_the_llm_does_not_break_ranking():
+    # Asked about a satellite's position and velocity, an LLM gave the input
+    # kind "state_vector"; ranking copied it into IOSpec and raised
+    # ValidationError, which failed the whole #fm turn.
+    extracted = RequirementsExtraction(
+        inputs=[{"name": "position and velocity", "kind": "state_vector"}]
+    )
+    req = merge_requirements(UserRequirements(), extracted)
+    assert req.inputs[0].kind == "vector"
+    assert len(rank_models(req, CATALOG)) == len(CATALOG)
+
+
+def test_ranking_tolerates_a_kind_that_skipped_validation():
+    # model_construct skips validators, so ranking normalizes the kind too.
+    req = UserRequirements(
+        inputs=[DataDescription.model_construct(name="x", kind="nonsense")]
+    )
+    assert len(rank_models(req, CATALOG)) == len(CATALOG)
