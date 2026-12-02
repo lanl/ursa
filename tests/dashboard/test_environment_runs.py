@@ -154,7 +154,8 @@ def test_environment_run_api_routes(monkeypatch, tmp_path):
     assert "eventVisibleInTimeline" in detail_ui_response.text
     assert "Select a scientist to focus the timeline" in detail_ui_response.text
     assert "id='copyWorkspace'" in detail_ui_response.text
-    assert str(run_dir / "existing-workspace") in detail_ui_response.text
+    workspace_json = json.dumps(str(run_dir / "existing-workspace"))[1:-1]
+    assert workspace_json in detail_ui_response.text
     assert "Participants" not in detail_ui_response.text
     assert "Inspector" not in detail_ui_response.text
     assert "cytoscape" in detail_ui_response.text
