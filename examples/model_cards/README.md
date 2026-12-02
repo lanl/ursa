@@ -198,7 +198,7 @@ The `fm` agent accepts these options under `agent_config.fm` in `ursa.yaml` or a
 
 If the agent does not list `toy-heat-1d`, check that `uv run ursa --config ursa.yaml --print-config` shows `mcp_servers.toy`. Then run `uv run python toy_heat_server.py` by itself to see any import error, and stop it with **Ctrl+C**.
 
-If `#fm How many models do I have?` reports 0 models, read the "Model discovery" section of the answer. It says whether no MCP server is connected, whether a server offers no `get_model_card` tool, or whether every card request to a server failed, with the server's first error. Nomad downloads a model's `README.md` from Hugging Face when it has no local copy, so a Nomad server without access to Hugging Face returns no cards. `check_cards.py` shows the same facts before you start URSA.
+If `#fm How many models do I have?` reports fewer models than your servers serve, read the "Model discovery" section of the answer. It says whether no MCP server is connected, whether a server offers no `get_model_card` tool, or whether card requests to a server failed. For failed requests, it names the tools left out of the catalog and quotes the server's first error. Nomad downloads a model's `README.md` from Hugging Face when it has no local copy, so a Nomad server without access to Hugging Face returns no cards. `check_cards.py` shows the same facts before you start URSA.
 
 If an answer ends with an "LLM" section, the LLM call failed, for example on an invalid API key, and the agent answered with its rules alone. The section quotes the error.
 

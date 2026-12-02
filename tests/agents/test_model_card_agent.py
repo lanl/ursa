@@ -830,6 +830,125 @@ def test_helper_tools_without_cards_raise_no_discovery_warning(make_agent):
     assert "## LLM" not in report
 
 
+def with_card_answers(tools, answer):
+    """Replace the get_model_card tool in ``tools`` with one using ``answer``."""
+
+    async def get_model_card(tool_name: str) -> str:
+        return answer(tool_name)
+
+    card = next(t for t in tools if t.name == "get_model_card")
+    replaced = StructuredTool(
+        name="get_model_card",
+        description=card.description,
+        args_schema=card.args_schema,
+        coroutine=get_model_card,
+    )
+    return [replaced if t is card else t for t in tools]
+
+
+def discovery_section(report: str) -> str:
+    return report.split("## Model discovery", 1)[1].split("\n## ", 1)[0]
+
+
+def partly_unreachable_tools():
+    # Like Nomad without access to Hugging Face: one card is local, one must
+    # be downloaded, and the search tool is no model at all.
+    def answer(tool_name):
+        if tool_name == "toy-heat":
+            return HEAT_CARD
+        if tool_name == "toy-wave":
+            raise ToolException(
+                "Unable to download README.md for repository 'lab/toy-wave'."
+            )
+        raise ToolException(f"No model registered with the name '{tool_name}'.")
+
+    async def toy_wave(amplitude: list[float]) -> str:
+        return json.dumps({"amplitude": amplitude})
+
+    tools = heat_tools() + [
+        StructuredTool(
+            name="toy-wave",
+            description="Advance a 1D acoustic wave.",
+            args_schema={
+                "type": "object",
+                "properties": {
+                    "amplitude": {"type": "array", "items": {"type": "number"}}
+                },
+                "required": ["amplitude"],
+            },
+            coroutine=toy_wave,
+        )
+    ]
+    return with_card_answers(tools, answer)
+
+
+def test_discovery_names_models_whose_card_requests_fail(make_agent):
+    tools = partly_unreachable_tools()
+    agent, _ = make_agent()
+    agent.add_tool(tools)
+    agent._tool_sources = {t.name: "nomad" for t in tools}
+    report = count_models(agent)
+    assert "You have **1** model(s) in the catalog" in report
+    discovery = discovery_section(report)
+    assert (
+        "`get_model_card` on server 'nomad' failed for 1 tool(s), so they "
+        "are not in the catalog: `toy-wave`." in discovery
+    )
+    assert "Unable to download README.md for repository 'lab/toy-wave'" in (
+        discovery
+    )
+    # The search tool is a helper, not a missing model.
+    assert "search_pubchem" not in discovery
+
+
+def test_a_native_card_covers_a_tool_without_a_server_card(
+    make_agent, workspace
+):
+    # The server has no card for toy-wave, but a native card names the tool,
+    # so the model is in the catalog and the answer warns about nothing.
+    (workspace / "wave.yaml").write_text(
+        "name: Toy Wave\n"
+        "summary: Advances a 1D acoustic wave.\n"
+        "interfaces:\n"
+        "  - kind: mcp_tool\n"
+        "    name: toy-wave\n",
+        encoding="utf-8",
+    )
+    tools = partly_unreachable_tools()
+    agent, _ = make_agent(catalog_paths=["wave.yaml"])
+    agent.add_tool(tools)
+    agent._tool_sources = {t.name: "nomad" for t in tools}
+    report = count_models(agent)
+    assert "You have **2** model(s) in the catalog" in report
+    assert "## Model discovery" not in report
+
+
+def test_a_failing_server_quotes_a_model_error_before_a_helper_one(
+    make_agent,
+):
+    def answer(tool_name):
+        if tool_name == "search_pubchem":
+            raise ToolException(
+                f"No model registered with the name '{tool_name}'."
+            )
+        raise ToolException(
+            f"Unable to download README.md for repository 'lab/{tool_name}'."
+        )
+
+    card, heat, search = heat_tools()
+    # The helper tool comes first, as search_pubchem does on Nomad's demo.
+    tools = with_card_answers([card, search, heat], answer)
+    agent, _ = make_agent()
+    agent.add_tool(tools)
+    agent._tool_sources = {t.name: "nomad" for t in tools}
+    discovery = discovery_section(count_models(agent))
+    assert "failed for all 2 tool(s), so none of them counts" in discovery
+    assert (
+        "The first error was: toy-heat: Unable to download README.md"
+        in discovery
+    )
+
+
 def test_an_answer_says_when_the_llm_call_failed(make_agent):
     def reject(schema):
         raise PermissionError("Error code: 401 - invalid x-api-key")

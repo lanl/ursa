@@ -100,6 +100,14 @@ from ursa.util.structured_output import invoke_structured
 
 Intent = Literal["ingest", "describe", "list", "recommend", "assess", "run"]
 MODEL_CARD_TOOL = "get_model_card"
+# A server answers a card request for a helper tool, such as a search tool,
+# by saying that the name is not a registered model (Nomad: "No model
+# registered with the name 'x'."). Any other failure leaves a model out.
+_NOT_A_MODEL = re.compile(
+    r"no model registered|not registered|not a model"
+    r"|unknown (?:tool|model)|no such (?:tool|model)",
+    re.I,
+)
 _PREVIOUS_OUTPUT = re.compile(
     r"^The last agent output was:(?P<context>[\s\S]*?)The user stated:(?P<request>[\s\S]*)$"
 )
@@ -267,6 +275,40 @@ def _run_async(coro):
 
 def _text(result: Any) -> str:
     return summarize_tool_result(result, limit=200_000)
+
+
+def _card_failure_warnings(
+    server: str | None, errors: list[tuple[str, str]], asked: int
+) -> list[str]:
+    """Explain the failed card requests on one server for the answer.
+
+    ``errors`` pairs each tool name with its error, and ``asked`` counts the
+    card requests sent to the server. A helper tool that the server reports
+    as no registered model needs no warning. Earlier versions warned only
+    when every request failed, so a model whose card failed next to working
+    ones left the catalog without a word.
+    """
+    if not errors:
+        return []
+    where = f"server '{server}'" if server else "the MCP server"
+    missing = [(n, e) for n, e in errors if not _NOT_A_MODEL.search(e)]
+    # Quote a real failure first, not a helper tool's "not registered".
+    name, error = (missing or errors)[0]
+    first = f"The first error was: {name}: {' '.join(error.split())[:300]}"
+    if len(errors) == asked:
+        return [
+            f"`{MODEL_CARD_TOOL}` on {where} failed for all {len(errors)} "
+            f"tool(s), so none of them counts as a model. {first}"
+        ]
+    if not missing:
+        return []
+    names = ", ".join(f"`{n}`" for n, _ in missing[:10])
+    if len(missing) > 10:
+        names += f", and {len(missing) - 10} more"
+    return [
+        f"`{MODEL_CARD_TOOL}` on {where} failed for {len(missing)} tool(s), "
+        f"so they are not in the catalog: {names}. {first}"
+    ]
 
 
 class ModelCardAgent(AgentWithTools, BaseAgent[ModelCardState]):
@@ -776,7 +818,7 @@ class ModelCardAgent(AgentWithTools, BaseAgent[ModelCardState]):
             return
         found = []
         asked: Counter[str | None] = Counter()
-        failed: dict[str | None, list[str]] = {}
+        failed: dict[str | None, list[tuple[str, str]]] = {}
         for name, tool, server, card_tool in candidates:
             text = ""
             if card_tool is not None:
@@ -787,7 +829,7 @@ class ModelCardAgent(AgentWithTools, BaseAgent[ModelCardState]):
                     )
                 except Exception as exc:  # noqa: BLE001 - not every tool on the server is a model
                     if name not in self.mcp_model_tools:
-                        failed.setdefault(server, []).append(f"{name}: {exc}")
+                        failed.setdefault(server, []).append((name, str(exc)))
                         continue
             schema = (
                 tool.args_schema if isinstance(tool.args_schema, dict) else {}
@@ -809,14 +851,22 @@ class ModelCardAgent(AgentWithTools, BaseAgent[ModelCardState]):
                     tool=name,
                     error=str(exc),
                 )
+        # A catalog card, such as a native YAML card, can name an MCP tool
+        # whose server has no card for it. A run finds that tool by name, so
+        # the tool is in the catalog and needs no warning.
+        carded = {
+            interface.name
+            for card in self.catalog.all()
+            for interface in card.interfaces
+            if interface.kind == "mcp_tool" and interface.name
+        }
         for server, errors in failed.items():
-            if len(errors) == asked[server]:
-                where = f"server '{server}'" if server else "the MCP server"
-                self._discovery_warnings.append(
-                    f"`{MODEL_CARD_TOOL}` on {where} failed for all "
-                    f"{len(errors)} tool(s), so none of them counts as a "
-                    f"model. The first error was: {errors[0][:300]}"
+            missing = [(n, e) for n, e in errors if n not in carded]
+            self._discovery_warnings.extend(
+                _card_failure_warnings(
+                    server, missing, asked[server] - len(errors) + len(missing)
                 )
+            )
         events.emit(
             f"Found {len(found)} model(s) on MCP servers",
             stage="discover",
