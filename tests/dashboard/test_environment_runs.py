@@ -91,6 +91,9 @@ def test_environment_run_api_routes(monkeypatch, tmp_path):
     assert detail_json["can_rerun"] is True
     assert detail_json["paths"]["run_dir"] == str(run_dir)
     assert detail_json["paths"]["artifacts_dir"] == str(run_dir / "artifacts")
+    assert detail_json["workspace"] == str(
+        tmp_path / "ursa/default/environments/workspaces/team"
+    )
 
     events_response = client.get("/environment-runs/run-1/events?after_seq=1")
     assert events_response.status_code == 200
@@ -105,6 +108,12 @@ def test_environment_run_api_routes(monkeypatch, tmp_path):
         "config_yaml": config_yaml,
         "prompt": full_task,
     }
+
+    (run_dir / "environment.yaml").write_text(
+        config_yaml + "\nworkspace: existing-workspace\n", encoding="utf-8"
+    )
+    configured_detail = client.get("/environment-runs/run-1").json()
+    assert configured_detail["workspace"] == str(run_dir / "existing-workspace")
 
     cancel_response = client.post(
         "/environment-runs/run-1/cancel", json={"reason": "test"}
@@ -145,6 +154,7 @@ def test_environment_run_api_routes(monkeypatch, tmp_path):
     assert "eventVisibleInTimeline" in detail_ui_response.text
     assert "Select a scientist to focus the timeline" in detail_ui_response.text
     assert "id='copyWorkspace'" in detail_ui_response.text
+    assert str(run_dir / "existing-workspace") in detail_ui_response.text
     assert "Participants" not in detail_ui_response.text
     assert "Inspector" not in detail_ui_response.text
     assert "cytoscape" in detail_ui_response.text

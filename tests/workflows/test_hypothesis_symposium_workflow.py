@@ -226,14 +226,13 @@ def test_workspace_is_threaded_into_default_symposium(tmp_path):
     assert ".cache" not in str(symposium.workspace)
 
 
-def test_workspace_absent_uses_environment_default():
+def test_workspace_absent_uses_hypothesizer_default():
     wf = HypothesisSymposiumWorkflow(tool_llm())
-    assert wf.workspace is None
+    assert wf.workspace == wf.hypothesizer.workspace
     symposium = wf._build_default_symposium(
         wf._parse_hypotheses(ARTIFACT, "why?")
     )
-    # No explicit workspace -> BaseEnvironment default path is used.
-    assert symposium.workspace is not None
+    assert symposium.workspace == wf.hypothesizer.workspace
 
 
 def test_format_result_prefers_detailed_symposium_answer():
