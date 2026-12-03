@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import quote, urlsplit
 
+import yaml
 from fastapi import (
     Depends,
     FastAPI,
@@ -5984,8 +5985,9 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     if (refreshWelcome) refreshWelcome.onclick = rotateWelcomeTasks;
     const startBlank = $('#startBlankChatBtn');
     if (startBlank) startBlank.onclick = openBlankComposer;
+    const startBlank2 = $('#startBlankSessionBtn');
+    if (startBlank2) startBlank2.onclick = openBlankComposer;
 
-    $('#refreshSessionsBtn').onclick = async () => { await refreshSessions(); };
     $('#refreshFilesBtn').onclick = async () => { await refreshWorkspace(); };
     $('#setWorkspaceBtn').onclick = async () => { await chooseWorkspaceFolder(); };
 
@@ -6763,9 +6765,39 @@ textarea.input { width: 100%; box-sizing: border-box; resize: vertical; }
             and _environment_run_task(run_id) is not None
         )
 
+    def _environment_run_workspace(run_id: str) -> str | None:
+        """Recover the effective workspace from a dashboard run snapshot."""
+        paths = get_environment_run_paths(dashboard_group, run_id)
+        config_path = paths.run_dir / "environment.yaml"
+        if not config_path.is_file():
+            return None
+        with contextlib.suppress(Exception):
+            config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+            if not isinstance(config, dict):
+                return None
+            workspace = config.get("workspace")
+            if workspace:
+                path = Path(str(workspace)).expanduser()
+                if not path.is_absolute():
+                    path = paths.run_dir / path
+            else:
+                name = str(config.get("name") or "")
+                if not name:
+                    return None
+                path = (
+                    paths.run_dir.parent.parent
+                    / "environments"
+                    / "workspaces"
+                    / name
+                )
+            return str(path.resolve())
+        return None
+
     def _environment_run_manifest_for_dashboard(run_id: str) -> dict[str, Any]:
         manifest = read_environment_run_manifest(dashboard_group, run_id)
         paths = get_environment_run_paths(dashboard_group, run_id)
+        if not manifest.get("workspace"):
+            manifest["workspace"] = _environment_run_workspace(run_id)
         full_task = _environment_run_task(run_id)
         if full_task is not None:
             manifest["task"] = full_task
@@ -7183,7 +7215,7 @@ textarea.input { width: 100%; box-sizing: border-box; resize: vertical; }
     <div class="section">
       <div class="row" style="margin-bottom: 8px">
         <div class="sectionHead" style="margin:0">Sessions</div>
-        <button class="btn" id="refreshSessionsBtn" type="button">Refresh</button>
+        <button class="btn primary" id="startBlankSessionBtn" type="button">New</button>
       </div>
       <div id="sessionList"></div>
     </div>
