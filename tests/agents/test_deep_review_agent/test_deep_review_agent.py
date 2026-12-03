@@ -2,6 +2,7 @@ from collections.abc import Iterator, Sequence
 from pathlib import Path
 
 import pytest
+from langchain_core.callbacks import AsyncCallbackHandler
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
 
@@ -11,6 +12,15 @@ from ursa.agents.deep_review_agent import DeepReviewAgent
 class ToolReadyFakeChatModel(GenericFakeChatModel):
     def bind_tools(self, tools, **kwargs):
         return self
+
+
+class ProgressHandler(AsyncCallbackHandler):
+    def __init__(self) -> None:
+        self.events: list[dict] = []
+
+    async def on_custom_event(self, name, data, *, run_id, **kwargs) -> None:
+        if name == "ursa_agent_progress":
+            self.events.append(data)
 
 
 class WorkspaceToolCallingFakeChatModel(GenericFakeChatModel):
@@ -107,6 +117,26 @@ async def test_deep_review_agent_ainvoke_without_hidden_web_search(
 
     generated_logs = list(agent.workspace.glob("iteration_details_*.txt"))
     assert generated_logs, "Expected iteration history files to be written"
+
+
+@pytest.mark.asyncio
+async def test_deep_review_nodes_receive_config_and_emit_progress(
+    chat_model, tmp_path: Path
+) -> None:
+    handler = ProgressHandler()
+    agent = DeepReviewAgent(llm=chat_model, workspace=tmp_path)
+
+    await agent.ainvoke(
+        {
+            "question": "How can cooling energy be reduced?",
+            "current_iteration": 0,
+            "max_iterations": 1,
+        },
+        config={"callbacks": [handler]},
+    )
+
+    stages = {event.get("stage") for event in handler.events}
+    assert {"agent1", "agent2", "agent3"} <= stages
 
 
 @pytest.mark.asyncio
