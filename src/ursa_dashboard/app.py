@@ -5925,8 +5925,9 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     if (refreshWelcome) refreshWelcome.onclick = rotateWelcomeTasks;
     const startBlank = $('#startBlankChatBtn');
     if (startBlank) startBlank.onclick = openBlankComposer;
+    const startBlank2 = $('#startBlankSessionBtn');
+    if (startBlank2) startBlank2.onclick = openBlankComposer;
 
-    $('#refreshSessionsBtn').onclick = async () => { await refreshSessions(); };
     $('#refreshFilesBtn').onclick = async () => { await refreshWorkspace(); };
     $('#setWorkspaceBtn').onclick = async () => { await chooseWorkspaceFolder(); };
 
@@ -7148,7 +7149,7 @@ textarea.input { width: 100%; box-sizing: border-box; resize: vertical; }
     <div class="section">
       <div class="row" style="margin-bottom: 8px">
         <div class="sectionHead" style="margin:0">Sessions</div>
-        <button class="btn" id="refreshSessionsBtn" type="button">Refresh</button>
+        <button class="btn primary" id="startBlankSessionBtn" type="button">New</button>
       </div>
       <div id="sessionList"></div>
     </div>
