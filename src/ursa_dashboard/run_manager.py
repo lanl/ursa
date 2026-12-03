@@ -178,6 +178,7 @@ class RunManager:
     async def _recover_runs(self) -> None:
         meta_dir = self.dashboard_root / "_meta" / "runs"
         if not meta_dir.exists():
+            self._release_finished_sessions()
             return
 
         for meta_path in meta_dir.glob("*.json"):

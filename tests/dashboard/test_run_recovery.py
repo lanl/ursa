@@ -57,3 +57,31 @@ async def test_restart_releases_sessions_of_ended_runs(tmp_path):
         assert sess["active_run_id"] is None
         assert sess["last_run_id"] == run_id
     assert manager._read_run(interrupted_run)["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_restart_releases_session_when_run_metadata_directory_is_missing(
+    tmp_path,
+):
+    manager = RunManager(
+        dashboard_root=tmp_path / "dashboard",
+        credential_store=MemoryCredentialStore(),
+        dashboard_group="default",
+    )
+    session = create_session(
+        manager.dashboard_root, agent_id="model_card_agent", title="demo"
+    )
+    missing_run = new_ulid()
+    update_session(
+        manager.dashboard_root,
+        session["session_id"],
+        {"active_run_id": missing_run},
+    )
+
+    await manager._recover_runs()
+
+    recovered = read_json(
+        session_paths(manager.dashboard_root, session["session_id"]).meta_path
+    )
+    assert recovered["active_run_id"] is None
+    assert recovered["last_run_id"] == missing_run

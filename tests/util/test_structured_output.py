@@ -1,7 +1,9 @@
+from langchain_core.runnables import Runnable, RunnableBinding
 from pydantic import BaseModel, Field
 
 from ursa.util.structured_output import (
     StructuredOutputResult,
+    _preferred_methods,
     invoke_structured,
 )
 
@@ -23,11 +25,14 @@ class FakeStructuredLLM:
         return response
 
 
-class FakeLLM:
+class FakeLLM(Runnable):
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
         self.invocations = []
+
+    def invoke(self, input, config=None, **kwargs):
+        raise NotImplementedError
 
     def with_structured_output(self, schema, **kwargs):
         self.calls.append((schema, kwargs))
@@ -124,9 +129,10 @@ def test_invoke_structured_accepts_integer_repair_attempts():
 
 
 class FakeAnthropicLLM(FakeLLM):
-    """Stands in for ChatAnthropic, which reports this LLM type."""
+    """Stands in for a capable ChatAnthropic model profile."""
 
     _llm_type = "anthropic-chat"
+    profile = {"structured_output": True}
 
 
 def test_anthropic_models_try_native_json_schema_first():
@@ -151,6 +157,55 @@ def test_anthropic_models_fall_back_when_json_schema_fails():
         {"method": "json_schema"},
         {},
     ]
+
+
+def test_anthropic_explicit_methods_are_not_changed():
+    llm = FakeAnthropicLLM([
+        {"ok": True, "reason": "explicit function calling"}
+    ])
+
+    result = invoke_structured(
+        llm,
+        ExampleSchema,
+        "prompt",
+        methods=("function_calling",),
+        repair=False,
+    )
+
+    assert result.reason == "explicit function calling"
+    assert llm.calls == [(ExampleSchema, {"method": "function_calling"})]
+
+
+def test_anthropic_without_capability_keeps_existing_defaults():
+    llm = FakeAnthropicLLM([{"ok": True, "reason": "default worked"}])
+    llm.profile = None
+
+    result = invoke_structured(llm, ExampleSchema, "prompt", repair=False)
+
+    assert result.reason == "default worked"
+    assert llm.calls == [(ExampleSchema, {})]
+
+
+def test_non_anthropic_model_keeps_existing_defaults():
+    llm = FakeLLM([{"ok": True, "reason": "default worked"}])
+    llm._llm_type = "openai-chat"
+    llm.profile = {"structured_output": True}
+
+    result = invoke_structured(llm, ExampleSchema, "prompt", repair=False)
+
+    assert result.reason == "default worked"
+    assert llm.calls == [(ExampleSchema, {})]
+
+
+def test_anthropic_capability_is_found_through_runnable_bindings():
+    llm = FakeAnthropicLLM([])
+    wrapped = RunnableBinding(
+        bound=RunnableBinding(bound=llm, kwargs={}), kwargs={}
+    )
+
+    assert _preferred_methods(
+        wrapped, (None, "function_calling"), ExampleSchema
+    ) == ("json_schema", None, "function_calling")
 
 
 class OptionalFieldSchema(BaseModel):

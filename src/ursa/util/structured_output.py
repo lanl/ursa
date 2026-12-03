@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableBinding
 from pydantic import BaseModel, ValidationError
 
 _MISSING = object()
@@ -54,7 +55,7 @@ def invoke_structured(
     *,
     config: Any | None = None,
     include_raw: bool = False,
-    methods: Iterable[str | None] = (None, "function_calling"),
+    methods: Iterable[str | None] | None = None,
     validator: Callable[[Any], Any] | None = None,
     fallback: Any = _MISSING,
     context: str = "structured output",
@@ -73,7 +74,8 @@ def invoke_structured(
         input: Prompt/messages passed to ``invoke``.
         config: Optional LangChain runnable config.
         include_raw: If true, return ``StructuredOutputResult`` with raw payload.
-        methods: Structured-output methods to try. ``None`` means provider default.
+        methods: Structured-output methods to try. When omitted, use the
+            provider-aware defaults. An item of ``None`` means provider default.
         validator: Optional callable for extra validation/normalization. It should
             return the validated parsed value or raise an exception.
         fallback: Optional fallback parsed value. If provided, it is validated and
@@ -86,9 +88,12 @@ def invoke_structured(
         Parsed value when ``include_raw`` is false, otherwise ``StructuredOutputResult``.
     """
 
-    normalized_methods = _preferred_methods(
-        llm, tuple(methods) or (None,), schema
-    )
+    if methods is None:
+        normalized_methods = _preferred_methods(
+            llm, (None, "function_calling"), schema
+        )
+    else:
+        normalized_methods = tuple(methods) or (None,)
     repair_attempts = _repair_count(repair)
     attempts: list[StructuredOutputAttempt] = []
 
@@ -166,9 +171,11 @@ def invoke_structured(
 def _preferred_methods(
     llm: Any, methods: tuple[str | None, ...], schema: Any
 ) -> tuple[str | None, ...]:
-    """Try native JSON-schema output first on Anthropic chat models.
+    """Prefer native JSON schema for capable Anthropic chat models.
 
-    LangChain's default structured output for Claude is a forced tool call.
+    This is applied only to URSA's default method sequence; explicit caller
+    choices bypass this helper. LangChain's default structured output for
+    Claude is a forced tool call.
     Claude Opus 5.5 and Sonnet 5.5 reject forced tool calls, so
     ``langchain-anthropic`` turns the call optional, and the model may answer
     without it; each miss then costs a retry. ``method="json_schema"`` uses
@@ -176,15 +183,31 @@ def _preferred_methods(
     Only small schemas get it: the API can take minutes to reject a complex
     one as "Schema is too complex", which stalls every call that uses it.
     """
-    model = getattr(llm, "bound", llm)  # unwrap a RunnableBinding
+    model = _unwrap_model(llm)
     llm_type = str(getattr(model, "_llm_type", "") or "")
+    profile = getattr(model, "profile", None)
+    supports_native = (
+        isinstance(profile, Mapping)
+        and profile.get("structured_output") is True
+    )
     if (
         llm_type.startswith("anthropic")
+        and supports_native
         and "json_schema" not in methods
         and _is_small_schema(schema)
     ):
         return ("json_schema", *methods)
     return methods
+
+
+def _unwrap_model(llm: Any) -> Any:
+    """Unwrap LangChain bindings without following arbitrary attributes."""
+    model = llm
+    seen: set[int] = set()
+    while isinstance(model, RunnableBinding) and id(model) not in seen:
+        seen.add(id(model))
+        model = model.bound
+    return model
 
 
 _NATIVE_MAX_FIELDS = 12

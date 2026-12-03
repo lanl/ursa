@@ -3649,9 +3649,12 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
         html += `</li></${open.pop().tag}>`;
       }
       const top = open[open.length - 1];
+      const start = tag === 'ol' && parseInt(m[2], 10) > 1 ? ` start="${parseInt(m[2], 10)}"` : '';
       if (!top || indent > top.indent) {
-        const start = tag === 'ol' && parseInt(m[2], 10) > 1 ? ` start="${parseInt(m[2], 10)}"` : '';
         html += `<${tag}${start}>`;
+        open.push({indent, tag});
+      } else if (top.tag !== tag) {
+        html += `</li></${open.pop().tag}><${tag}${start}>`;
         open.push({indent, tag});
       } else {
         html += '</li>';
