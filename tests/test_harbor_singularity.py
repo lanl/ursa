@@ -1392,6 +1392,9 @@ async def test_proxy_bridge_environment_and_startup_failure(
     spawn = AsyncMock(return_value=process)
     terminate = AsyncMock()
     monkeypatch.setenv("UV_FIND_LINKS", "https://mirror.example/wheels/")
+    monkeypatch.setenv("UV_CONCURRENT_DOWNLOADS", "4")
+    monkeypatch.setenv("UV_HTTP_TIMEOUT", "120")
+    monkeypatch.setenv("UV_HTTP_RETRIES", "5")
     monkeypatch.setenv("PIP_NO_INDEX", "1")
     monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
     monkeypatch.setattr(environment, "_terminate_host_process", terminate)
@@ -1408,6 +1411,12 @@ async def test_proxy_bridge_environment_and_startup_failure(
                 == "https://mirror.example/wheels/"
             )
             assert env["APPTAINERENV_PIP_NO_INDEX"] == "0"
+            for name, value in {
+                "UV_CONCURRENT_DOWNLOADS": "4",
+                "UV_HTTP_TIMEOUT": "120",
+                "UV_HTTP_RETRIES": "5",
+            }.items():
+                assert env[f"APPTAINERENV_{name}"] == value
             for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
                 assert env[f"APPTAINERENV_{key}"] == "http://127.0.0.1:12345"
                 assert (

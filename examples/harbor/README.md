@@ -187,7 +187,9 @@ source settings: `UV_DEFAULT_INDEX`, `UV_INDEX`, `UV_INDEX_URL`,
 `UV_EXTRA_INDEX_URL`, `UV_FIND_LINKS`, `UV_NO_INDEX`, `UV_OFFLINE`,
 `UV_PYTHON_INSTALL_MIRROR`, `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`,
 `PIP_FIND_LINKS`, `PIP_NO_INDEX`, `NPM_CONFIG_REGISTRY` (or its lowercase form),
-and `JULIA_PKG_SERVER`. For example, serve a wheelhouse over HTTP and set
+and `JULIA_PKG_SERVER`. `UV_CONCURRENT_DOWNLOADS`, `UV_HTTP_TIMEOUT`, and
+`UV_HTTP_RETRIES` also propagate, so installations can tolerate a slower proxy.
+For example, serve a wheelhouse over HTTP and set
 `UV_FIND_LINKS=https://mirror.example/wheels/` and `UV_NO_INDEX=1`. Include all
 transitive dependencies and wheels for the container's Python/platform. Local
 paths must also be mounted at the same container path. Python interpreter,
