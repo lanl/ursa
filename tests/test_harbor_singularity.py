@@ -1445,6 +1445,28 @@ async def test_proxy_bridge_environment_and_startup_failure(
         assert not environment._proxy_env
 
 
+async def test_proxy_python_prefix_mount(tmp_path, monkeypatch):
+    environment = _environment(tmp_path)
+    prefix = tmp_path / "portable python"
+    (prefix / "bin").mkdir(parents=True)
+    (prefix / "bin/python3").touch()
+    monkeypatch.setenv("URSA_HARBOR_PROXY_PYTHON_PREFIX", str(prefix))
+    await environment._prepare_network_proxy(
+        NetworkPolicy(
+            network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["localhost"]
+        )
+    )
+    try:
+        assert environment._proxy_bind().split(",")[-1] == (
+            f"{prefix}:/run/ursa-proxy/python:ro"
+        )
+        monkeypatch.setenv("URSA_HARBOR_PROXY_PYTHON_PREFIX", str(tmp_path))
+        with pytest.raises(ValueError, match="must contain bin/python3"):
+            environment._proxy_bind()
+    finally:
+        await environment._cleanup_runtime_resources()
+
+
 @pytest.mark.parametrize("host", ["10.0.0.0/8", "::1/128"])
 def test_allowlist_rejects_unsupported_cidrs(tmp_path, host):
     with pytest.raises(ValueError, match="CIDR"):

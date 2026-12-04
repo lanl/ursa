@@ -383,6 +383,11 @@ Restricted phases then use `--userns`, without sudo, setuid/setgid helpers,
 subordinate UID/GID ranges, or CNI configuration. The host must permit
 unprivileged user/network namespaces. The task image needs Python 3.8+ for the
 stdlib bridge; a cached URSA installation's interpreter is also supported.
+For images without Python, `URSA_HARBOR_PROXY_PYTHON_PREFIX` can name a
+relocatable host Python installation containing `bin/python3`. Its prefix is
+mounted read-only at `/run/ursa-proxy/python` as a bridge fallback. The runtime
+must be compatible with the image's architecture and system libraries; a
+uv-managed Python works with compatible glibc-based images.
 The proxy socket lives in a private directory and is removed on cleanup.
 
 To route the host-side proxy through SOCKS5, set this on the host:

@@ -2350,7 +2350,19 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
     def _proxy_bind(self) -> str:
         if self._proxy_temp is None:
             raise RuntimeError("Network proxy is not prepared")
-        return f"{self._proxy_temp.name}:{_PROXY_CONTAINER_DIR}:ro"
+        mounts = [f"{self._proxy_temp.name}:{_PROXY_CONTAINER_DIR}:ro"]
+        if prefix := os.environ.get("URSA_HARBOR_PROXY_PYTHON_PREFIX"):
+            prefix = str(Path(prefix).resolve())
+            if (
+                any(char in prefix for char in ",:\n")
+                or not (Path(prefix) / "bin/python3").is_file()
+            ):
+                raise ValueError(
+                    "URSA_HARBOR_PROXY_PYTHON_PREFIX must contain bin/python3 "
+                    "and have no commas, colons, or newlines"
+                )
+            mounts.append(f"{prefix}:{_PROXY_CONTAINER_DIR}/python:ro")
+        return ",".join(mounts)
 
     async def _prepare_network_proxy(self, policy: NetworkPolicy) -> None:
         await self._stop_network_proxy()
@@ -2395,7 +2407,10 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
         command = (
             "if command -v python3 >/dev/null 2>&1; then python=$(command -v python3); "
             "elif test -x /installed-agent/tools/ursa-ai/bin/python; then "
-            "python=/installed-agent/tools/ursa-ai/bin/python; else "
+            "python=/installed-agent/tools/ursa-ai/bin/python; "
+            f"elif test -x {_PROXY_CONTAINER_DIR}/python/bin/python3; then "
+            f"python={_PROXY_CONTAINER_DIR}/python/bin/python3; "
+            f"export PYTHONHOME={_PROXY_CONTAINER_DIR}/python; else "
             "echo 'Proxied networking requires Python 3.8+ in the task image' >&2; exit 1; fi; "
             f'exec "$python" {_PROXY_CONTAINER_DIR}/bridge.py '
             f"--socket {_PROXY_CONTAINER_DIR}/host.sock --port 0"
