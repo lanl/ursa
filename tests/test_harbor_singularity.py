@@ -1306,6 +1306,10 @@ async def test_proxy_automatically_routes_and_revokes_phase_access(
         inference_endpoint_host,
     )
 
+    proxy_root = tmp_path.parent / "net"
+    proxy_root.mkdir(exist_ok=True)
+    monkeypatch.setenv("URSA_HARBOR_PROXY_TMPDIR", str(proxy_root))
+
     offline = NetworkPolicy(network_mode=NetworkMode.NO_NETWORK)
     policy = (
         add_inference_hosts(
@@ -1339,6 +1343,7 @@ async def test_proxy_automatically_routes_and_revokes_phase_access(
 
     async def bridge():
         path = Path(environment._proxy_temp.name) / "host.sock"
+        assert path.parent.parent == proxy_root
         assert path.is_socket()
         sockets.append(path)
         if fail_bridge:

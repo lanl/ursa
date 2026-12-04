@@ -2357,10 +2357,11 @@ class DockerfileSingularityEnvironment(ComposeServiceOpsMixin, BaseEnvironment):
         if not self._uses_network_proxy(policy):
             return
         if self._proxy_temp is None:
-            # Short paths work with AF_UNIX even when the job lives on a long
-            # shared-filesystem path. This directory is private to this trial.
+            # Allow project-local socket state without coupling its short path
+            # to deeply nested build scratch directories (AF_UNIX has a limit).
             self._proxy_temp = tempfile.TemporaryDirectory(
-                prefix="ursa-net-", dir="/tmp"
+                prefix="ursa-net-",
+                dir=os.environ.get("URSA_HARBOR_PROXY_TMPDIR", "/tmp"),
             )
             shutil.copyfile(
                 network_proxy.__file__,

@@ -133,6 +133,14 @@ Runtime overlays and work directories honor `APPTAINER_TMPDIR` (with
 before the system temporary directory. Point these at node-local storage on
 HPC systems; download archives can still use a shared `TMPDIR`.
 
+Set `APPTAINER_CONFIGDIR` and `APPTAINER_CACHEDIR` to keep instance metadata,
+logs, and downloads off your home quota (use the `SINGULARITY_` equivalents for
+Singularity). Set `XDG_CACHE_HOME` for URSA's other caches and
+`URSA_HARBOR_PROXY_TMPDIR` for private proxy sockets, which otherwise use `/tmp`.
+Create these directories before launching jobs. Keep the proxy directory path
+short enough that its `ursa-net-XXXXXXXX/host.sock` suffix fits the platform's
+Unix socket path limit.
+
 Validate tasks against URSA's Singularity constraints, or warm the SIF cache,
 without running an agent:
 
