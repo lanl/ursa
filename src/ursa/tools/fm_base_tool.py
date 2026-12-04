@@ -15,6 +15,11 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 from torch.accelerator import current_accelerator
 from torch.utils.data import default_collate
 
+warnings.warn(
+    "fm_base_tool is depreciated, use `nomad.fm_base_tool` instead: https://github.com/lanl/nomad",
+    category=DeprecationWarning,
+)
+
 
 def batched(iterable, n):
     if n < 1:
