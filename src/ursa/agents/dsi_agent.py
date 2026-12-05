@@ -269,7 +269,7 @@ class DSIAgent(AgentWithTools, BaseAgent[DSIState]):
             [response],
             full_overwrite=full_overwrite,
             extra={
-                "response": response.content,
+                "response": str(response.text),
                 "metadata": response.response_metadata,
             },
         )
