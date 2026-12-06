@@ -1,4 +1,5 @@
 import fnmatch
+import json
 import re
 import shutil
 import sqlite3
@@ -6,8 +7,10 @@ import tarfile
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from jsonargparse import ArgumentParser
+from langgraph.types import Overwrite
 
 from ursa.security import (
     DEFAULT_GROUP_NAME,
@@ -173,6 +176,26 @@ def add_agent_management_subcommands(subparsers) -> None:
         "import-agent",
         import_agent_parser,
         help="Import a shared agent archive or SQLite checkpoint database into a group",
+        dest="subcommand",
+    )
+
+    history_parser = ArgumentParser()
+    history_parser.add_argument(
+        "--name", type=str, help="Agent name.", required=True
+    )
+    history_parser.add_argument(
+        "--group", default="default", type=str, help="Group name."
+    )
+    history_parser.add_argument(
+        "--mode",
+        default="json",
+        type=Literal["json"],
+        help="Format to print history.",
+    )
+    subparsers.add_subcommand(
+        "history",
+        history_parser,
+        help="Print chat history from session",
         dest="subcommand",
     )
 
@@ -500,3 +523,40 @@ def import_agent(
     print(f"Imported shared agent '{final_name}' into group '{group_name}'")  # noqa: T201
     print(f"Source archive: {archive_file}")  # noqa: T201
     print(f"Destination: {dst}")  # noqa: T201
+
+
+def history(
+    agent_name: str,
+    group_name: str = "default",
+    mode: Literal["json"] = "json",
+):
+    group_name = validate_group_name(group_name)
+    agents_dir = _group_agents_dir(group_name)
+    agent_name = validate_agent_name(agent_name)
+
+    sqlite_path = agents_dir / agent_name / "db" / "checkpointer.db"
+    if not sqlite_path.is_file():
+        raise FileNotFoundError(
+            f"Does not exist: {sqlite_path}. Cannot extract chat history."
+        )
+
+    from langgraph.checkpoint.sqlite import SqliteSaver
+
+    jsonl = []
+    with sqlite3.connect(sqlite_path, check_same_thread=False) as conn:
+        checkpointer = SqliteSaver(conn)
+        for record in reversed(list(checkpointer.list(None))):
+            if record.pending_writes:
+                for pw in record.pending_writes:
+                    if pw[1] == "messages":
+                        messages = pw[-1]
+                        if isinstance(messages, Overwrite):
+                            messages = messages.value
+
+                        for msg in messages:
+                            jsonl.append(msg.model_dump(mode="json"))
+
+    if mode == "json":
+        from rich import print_json  # noqa
+
+        print_json(json.dumps(jsonl))

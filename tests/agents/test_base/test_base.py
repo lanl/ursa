@@ -590,6 +590,8 @@ async def test_aclose_releases_and_joins_async_sqlite_resources(
     checkpointer = await agent._aget_async_checkpointer()
     storage_conn = storage.conn
     checkpointer_conn = checkpointer.conn
+    store_worker = storage._task
+    assert store_worker is not None and not store_worker.done()
 
     live_during = {
         t for t in threading.enumerate() if isinstance(t, aiosqlite.Connection)
@@ -603,6 +605,7 @@ async def test_aclose_releases_and_joins_async_sqlite_resources(
     # Cached async resources are released so the next invoke rebuilds them.
     assert agent._async_storage is None
     assert agent._async_checkpointer is None
+    assert store_worker.done() and store_worker.cancelled()
     # Threads were joined (not merely closed), so none remain alive.
     assert not storage_conn.is_alive()
     assert not checkpointer_conn.is_alive()
@@ -766,6 +769,9 @@ def test_user_supplied_checkpointer_is_not_automatically_pruned(
     agent = Agent(
         llm=TinyCountingModel(),
         checkpointer=checkpointer,
+        # Without a workspace the agent's store landed in the current
+        # directory as graph_store.sqlite.
+        workspace=tmp_path / "workspace",
         enable_metrics=False,
     )
 

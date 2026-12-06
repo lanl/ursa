@@ -118,6 +118,23 @@ def test_slug_and_timestamp_format():
     assert re.fullmatch(r"\d{8}_\d{6}", stamp)
 
 
+def test_orchestrator_uses_hypothesizer_effective_workspace(monkeypatch):
+    class FakeExec:
+        def __init__(self, llm, **kwargs):
+            pass
+
+    monkeypatch.setattr(
+        "ursa.workflows.hypothesis_orchestrator.ExecutionAgent", FakeExec
+    )
+    workflow = HypothesisOrchestratorWorkflow(fake_llm())
+    registry = workflow._build_registry()
+    registry.get_or_create("H1")
+
+    investigator_workspace = registry.workspace_for("H1")
+    assert investigator_workspace is not None
+    assert investigator_workspace.parent == workflow.hypothesizer.workspace
+
+
 def test_registry_mints_valid_persistent_names(monkeypatch):
     created: list[dict[str, Any]] = []
 

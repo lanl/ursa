@@ -72,7 +72,8 @@ def write_experience(
     """Write or append information to markdown files for later recall.
 
     Use it for lessons learned, task-specific notes, observations, summaries, and other
-    context worth preserving in the future.
+    context worth preserving in the future. The experiences should be structured in a
+    Wiki style with linking between documents to allow for efficient traversal.
 
     Args:
         filename: Markdown filename to write inside the experiences directory. Must be a .md file!
@@ -155,7 +156,8 @@ def edit_experience(
     filename: str,
     runtime: ToolRuntime[AgentContext],
 ) -> str:
-    """Replace the first occurrence of old_content with new_content in a markdown experience file.
+    """Update an existing experience file with new information.
+       Replace the first occurrence of old_content with new_content in a markdown experience file.
 
     Args:
         old_content: Text fragment to search for.

@@ -1,5 +1,71 @@
 # Change Log
 
+## v0.18.1
+
+Changes since `v0.18.0`:
+
+### Model and agent reliability
+
+- Fixed ChatAgent requests in shared TUI histories so every request is led by
+  ChatAgent's current system prompt rather than inheriting another agent's prompt
+  or running without one; persisted history remains unchanged (#425).
+- Improved direct Anthropic compatibility by translating configured
+  `max_completion_tokens` to `max_tokens` in both CLI and dashboard model
+  initialization (#428).
+- Added capability-gated native JSON-schema output for supported Anthropic
+  models with conservative schemas, while preserving explicit method choices and
+  the existing behavior for non-Anthropic, unknown, and custom-hosted models
+  (#428).
+- Restored DeepReview progress events by ensuring LangGraph can inject
+  `RunnableConfig`, and made asynchronous agent shutdown cancel and await the
+  store batch worker instead of leaving pending tasks behind (#428).
+- Corrected the default image-generation model following deprecation of the
+  previous default; callers can continue to override it (#429).
+
+### Dashboard and environment runs
+
+- Reconciled dashboard sessions with terminal or missing runs after a restart,
+  preventing sessions from remaining stuck as running, replaying stale logs, or
+  blocking cancellation and deletion (#428).
+- Expanded the escape-first dashboard Markdown renderer with pipe tables,
+  ordered and unordered nested lists, correct same-level list-type transitions,
+  and horizontally scrollable wide tables (#428).
+- Recorded each environment's effective workspace in run manifests and displayed
+  that authoritative path in the run UI; existing dashboard runs can recover
+  configured and default workspaces from their saved environment YAML (#435).
+- Made Hypothesis Symposium and Hypothesis Orchestrator downstream agents share
+  the hypothesizer's effective workspace instead of independently selecting a
+  default workspace (#435).
+- Replaced the session-list Refresh action with a New session action that opens
+  the blank-session composer (#437).
+
+### Acquisition and history features
+
+- Added optional arXiv candidate reranking using local lexical scoring,
+  embeddings, or an LLM, with separate fetch and result limits, abstract-aware
+  ranking, automatic TUI embedding wiring, and fallback to arXiv ordering when
+  reranking fails (#402).
+- Improved arXiv query construction by applying field qualifiers to every term
+  and preserving quoted phrases, reducing loosely matched results (#402).
+- Added `ursa history --name <agent>` to export the message history of a named
+  session as JSON, with optional group selection and accompanying documentation
+  (#431).
+
+### Maintenance and release infrastructure
+
+- Added Linux CI branch coverage for `ursa` and `ursa_dashboard`, terminal/XML/HTML
+  reports, artifact and Codecov uploads, and informational rather than blocking
+  Codecov status checks (#424, #430).
+- Updated Foundation Model tool typing and added the correctly spelled
+  `max_concurrency` argument while retaining the former `max_concurency` spelling
+  with a deprecation warning (#428).
+- Improved experience-tool instructions to encourage linked, Wiki-style stored
+  knowledge and clarified experience editing guidance (#432).
+- Simplified release documentation deployment so stable version tags directly
+  update the Mike `latest` alias without creating or force-updating a separate
+  Git `latest` tag, and removed the elevated workflow permissions that process
+  required (#436).
+
 ## v0.18.0
 
 Changes since `v0.17.3`:

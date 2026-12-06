@@ -56,3 +56,29 @@ agent.close()
 The parent agent owns the workspace, thread, callbacks, telemetry, checkpointer,
 and store. Its planner and executor nodes inherit those resources; do not
 construct or inject separate child agents.
+
+## Retrieving history as json from `ursa` TUI
+
+You can retrieve `ursa` history for named sessions as follows:
+
+Launch `ursa` as a named session (`foo`):
+
+```shell
+ursa --name foo
+```
+
+Type a message
+
+```shell
+> Hello! How are you
+```
+
+Then, wait for the response.
+
+You can retrieve the history via:
+
+```shell
+ursa history --name foo
+```
+
+Optionally, you can provide a group name via `--group`.
