@@ -700,6 +700,35 @@ def _uv_argv(
     ]
 
 
+def _managed_checkouts(receipt: Path) -> set[Path]:
+    """Only URSA-created checkouts in its source directory belong to us."""
+    sources = receipt.parent.parent.with_name("ursa-sources")
+    if not sources.is_dir():
+        return set()
+    return {
+        path
+        for path in sources.glob("checkout-*")
+        if not path.is_symlink()
+        and (path / ".git").is_dir()
+        and not (path / ".git").is_symlink()
+        and any(
+            (path / ".git" / name).is_file()
+            for name in (_SOURCE_REF, _PATCH_MANIFEST)
+        )
+    }
+
+
+def _run_uv(argv: list[str]) -> int:
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        return subprocess.run(argv, check=False).returncode
+    except OSError as exc:
+        raise SystemExit(
+            f"Cannot update: uv could not be started: {exc}"
+        ) from None
+
+
 def upgrade(
     *,
     extras: list[str] | None = None,
@@ -710,55 +739,77 @@ def upgrade(
     patches: list[str | Path] | None = None,
     clean: bool = False,
 ) -> None:
-    """Replace the running process with uv update or install."""
+    """Run uv, retaining only the installed source after a successful update."""
     uv, receipt = _uv_install()
     changed = clean or any(
         value is not None
         for value in (extras, with_packages, version, ref, git_repo, patches)
     )
     original, requirements = _read_receipt(receipt)
-    if not changed and (directory := original.get("directory")):
-        if not (Path(directory) / ".git" / _PATCH_MANIFEST).exists():
-            ref = _checkout_ref(original)
-            changed = ref is not None
-    if changed:
-        selected = _merge(original.get("extras", []), extras, clean)
-        packages = _merge(
-            [
-                _format_requirement(item)
-                for item in requirements
-                if item.get("name") != TOOL_PACKAGE
-            ],
-            with_packages,
-            clean,
-        )
-        requirement = build_upgrade_requirement(
-            receipt,
-            extras=selected,
-            version=version,
-            ref=ref,
-            git_repo=git_repo,
-            patches=patches,
-            clean=clean,
-        )
-        argv = _uv_argv(
-            uv,
-            "install",
-            "--python",
-            str(Path(sys.executable).resolve()),
-            force=True,
-        )
-        for package in packages:
-            argv += ["--with", package]
-        argv.append(requirement)
-    else:
-        argv = _uv_argv(uv, "upgrade", TOOL_PACKAGE)
+    previous = _managed_checkouts(receipt)
+    checkout = (
+        Path(original["directory"]) if original.get("directory") else None
+    )
+    old_commit = None
     try:
-        sys.stdout.flush()
-        sys.stderr.flush()
-        os.execv(str(uv), argv)
-    except OSError as exc:
-        raise SystemExit(
-            f"Cannot update: uv could not be started: {exc}"
-        ) from None
-    raise AssertionError("unreachable")
+        if (
+            not changed
+            and checkout in previous
+            and not (checkout / ".git" / _PATCH_MANIFEST).exists()
+            and (saved_ref := _checkout_ref(original))
+        ):
+            # Keep the source path stable so uv's receipt-aware upgrade retains
+            # saved indexes, find-links, and other resolver/build options.
+            old_commit = _git("rev-parse", "HEAD", cwd=checkout).stdout.strip()
+            _git("fetch", "--", "origin", saved_ref, cwd=checkout)
+            commit = _git(
+                "rev-parse", "--verify", "FETCH_HEAD^{commit}", cwd=checkout
+            ).stdout.strip()
+            _git("checkout", "--detach", commit, cwd=checkout)
+        if changed:
+            selected = _merge(original.get("extras", []), extras, clean)
+            packages = _merge(
+                [
+                    _format_requirement(item)
+                    for item in requirements
+                    if item.get("name") != TOOL_PACKAGE
+                ],
+                with_packages,
+                clean,
+            )
+            requirement = build_upgrade_requirement(
+                receipt,
+                extras=selected,
+                version=version,
+                ref=ref,
+                git_repo=git_repo,
+                patches=patches,
+                clean=clean,
+            )
+            argv = _uv_argv(
+                uv,
+                "install",
+                "--python",
+                str(Path(sys.executable).resolve()),
+                force=True,
+            )
+            for package in packages:
+                argv += ["--with", package]
+            argv.append(requirement)
+        else:
+            argv = _uv_argv(uv, "upgrade", TOOL_PACKAGE)
+        if status := _run_uv(argv):
+            raise SystemExit(status)
+    except BaseException:
+        if old_commit is not None:
+            _git("checkout", "--detach", old_commit, cwd=checkout)
+        for path in _managed_checkouts(receipt) - previous:
+            shutil.rmtree(path)
+        raise
+    installed, _ = _read_receipt(receipt)
+    active = (
+        Path(installed["directory"]) if installed.get("directory") else None
+    )
+    for path in _managed_checkouts(receipt) - {active}:
+        shutil.rmtree(path)
+    raise SystemExit(0)

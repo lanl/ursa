@@ -16,13 +16,17 @@ import pytest
 def _run(
     argv: list[str | Path], *, env: dict[str, str]
 ) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [str(value) for value in argv],
-        check=True,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
+    try:
+        return subprocess.run(
+            [str(value) for value in argv],
+            check=True,
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+    except subprocess.CalledProcessError as exc:
+        exc.add_note(exc.stderr)
+        raise
 
 
 @pytest.mark.slow
@@ -76,9 +80,8 @@ def test_self_commands_with_real_isolated_uv(tmp_path):
     )
 
 
-@pytest.mark.slow
-@pytest.mark.parametrize("mailbox", [False, True])
-def test_patched_source_survives_real_uv_reinstalls(tmp_path, mailbox):
+@pytest.fixture
+def local_git_tool(tmp_path):
     """Use the real command implementation in a small, isolated tool package."""
     uv = shutil.which("uv")
     if uv is None or shutil.which("git") is None:
@@ -133,6 +136,15 @@ def test_patched_source_survives_real_uv_reinstalls(tmp_path, mailbox):
     _run([*git, "config", "core.autocrlf", "false"], env=env)
     _run([*git, "add", "."], env=env)
     _run([*git, "commit", "-m", "Base"], env=env)
+    return uv, repository, cli, env, git, tool_dir, bin_dir
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("mailbox", [False, True])
+def test_patched_source_survives_real_uv_reinstalls(
+    tmp_path, local_git_tool, mailbox
+):
+    uv, repository, cli, env, git, tool_dir, bin_dir = local_git_tool
     original_source = (cli / "self.py").read_text()
     (cli / "self.py").write_text(
         original_source.replace(
@@ -178,6 +190,12 @@ def test_patched_source_survives_real_uv_reinstalls(tmp_path, mailbox):
     status = _run([ursa, "self", "status"], env=env).stdout
     assert f"Repository: {repository}\n" in status
     assert "Patches: none\n" in status
+    initial_source = Path(
+        tomllib.loads(receipt.read_text())["tool"]["requirements"][0][
+            "directory"
+        ]
+    )
+    assert list(initial_source.parent.iterdir()) == [initial_source]
     # Unpatched Git installs still follow their selected branch on update.
     (repository / "upstream.txt").write_text("new upstream file\n")
     _run([*git, "add", "upstream.txt"], env=env)
@@ -188,6 +206,8 @@ def test_patched_source_survives_real_uv_reinstalls(tmp_path, mailbox):
             "directory"
         ]
     )
+    assert updated_source == initial_source
+    assert list(updated_source.parent.iterdir()) == [updated_source]
     assert (
         updated_source / "upstream.txt"
     ).read_text() == "new upstream file\n"
@@ -201,6 +221,8 @@ def test_patched_source_survives_real_uv_reinstalls(tmp_path, mailbox):
     requirement = tomllib.loads(receipt.read_text())["tool"]["requirements"][0]
     checkout = Path(requirement["directory"])
     assert checkout.is_dir()
+    assert not updated_source.exists()
+    assert list(checkout.parent.iterdir()) == [checkout]
     assert not checkout.is_relative_to(tool_dir)
     assert (
         f"Repository: {repository}\n"
@@ -212,6 +234,7 @@ def test_patched_source_survives_real_uv_reinstalls(tmp_path, mailbox):
         status = _run([ursa, "self", "status"], env=env).stdout
         assert "Patched version: 0.0.0" in status
         assert "Patches: change.patch\n" in status
+        assert list(checkout.parent.iterdir()) == [checkout]
     # Cleaning must retain the patch's base even if the upstream branch moves.
     project = repository / "pyproject.toml"
     project.write_text(
@@ -225,8 +248,110 @@ def test_patched_source_survives_real_uv_reinstalls(tmp_path, mailbox):
     assert "Extras: none\n" in status
     assert "Additional packages: none\n" in status
     assert "Patches: none\n" in status
-    assert (
-        "Patched version:"
-        in (checkout / "ursa" / "cli" / "self.py").read_text()
+    cleaned_source = Path(
+        tomllib.loads(receipt.read_text())["tool"]["requirements"][0][
+            "directory"
+        ]
     )
+    assert not checkout.exists()
+    assert list(cleaned_source.parent.iterdir()) == [cleaned_source]
     assert (cli / "self.py").read_text() == original_source
+
+
+@pytest.mark.slow
+def test_git_update_preserves_uv_options_and_rolls_back_on_failure(
+    tmp_path, local_git_tool
+):
+    uv, repository, _, env, git, tool_dir, bin_dir = local_git_tool
+    _run(
+        [uv, "tool", "install", repository, "--python", sys.executable], env=env
+    )
+    ursa = bin_dir / ("ursa.exe" if os.name == "nt" else "ursa")
+    _run(
+        [ursa, "self", "modify", "--git-repo", repository, "--ref", "main"],
+        env=env,
+    )
+    receipt = tool_dir / "ursa-ai" / "uv-receipt.toml"
+    checkout = Path(
+        tomllib.loads(receipt.read_text())["tool"]["requirements"][0][
+            "directory"
+        ]
+    )
+
+    # This dependency exists only in the saved find-links directory.
+    dependency = tmp_path / "dependency"
+    dependency.mkdir()
+    (dependency / "local_only_ursa_dep.py").write_text("VALUE = 42\n")
+    (dependency / "pyproject.toml").write_text(
+        '[project]\nname = "local-only-ursa-dep"\nversion = "0.0.1"\n'
+        '[build-system]\nrequires = ["setuptools"]\n'
+        'build-backend = "setuptools.build_meta"\n'
+    )
+    wheels = tmp_path / "wheels"
+    _run([uv, "build", "--wheel", dependency, "--out-dir", wheels], env=env)
+    _run(
+        [
+            uv,
+            "tool",
+            "install",
+            "--force",
+            checkout,
+            "--with",
+            "local-only-ursa-dep",
+            "--find-links",
+            wheels,
+            "--resolution",
+            "lowest-direct",
+            "--python",
+            sys.executable,
+        ],
+        env=env,
+    )
+    options = tomllib.loads(receipt.read_text())["tool"]["options"]
+    assert options["find-links"]
+    assert options["resolution"] == "lowest-direct"
+    (repository / "new.txt").write_text("upstream change\n")
+    _run([*git, "add", "new.txt"], env=env)
+    _run([*git, "commit", "-m", "Advance upstream"], env=env)
+
+    for _ in range(2):
+        _run([ursa, "self", "update"], env=env)
+        recorded = tomllib.loads(receipt.read_text())["tool"]
+        assert recorded["options"] == options
+        assert Path(recorded["requirements"][0]["directory"]) == checkout
+        assert list(checkout.parent.iterdir()) == [checkout]
+        assert (checkout / "new.txt").read_text() == "upstream change\n"
+        assert (
+            "local-only-ursa-dep"
+            in _run([ursa, "self", "status"], env=env).stdout
+        )
+
+    # A failed build must leave the installed version and its source usable.
+    old_commit = _run(
+        ["git", "-C", checkout, "rev-parse", "HEAD"], env=env
+    ).stdout
+    project = repository / "pyproject.toml"
+    original_project = project.read_text()
+    project.write_text(
+        original_project.replace(
+            '"setuptools.build_meta"', '"missing_build_backend"'
+        )
+    )
+    _run([*git, "commit", "-am", "Introduce a broken build"], env=env)
+    with pytest.raises(subprocess.CalledProcessError):
+        _run([ursa, "self", "update"], env=env)
+    assert (
+        _run(["git", "-C", checkout, "rev-parse", "HEAD"], env=env).stdout
+        == old_commit
+    )
+    assert (checkout / "pyproject.toml").read_text() == original_project
+    assert list(checkout.parent.iterdir()) == [checkout]
+    assert _run([ursa, "self", "status"], env=env).stdout.startswith(
+        "Version: 0.0.0\n"
+    )
+    assert tomllib.loads(receipt.read_text())["tool"]["options"] == options
+
+    project.write_text(original_project)
+    _run([*git, "commit", "-am", "Repair the build"], env=env)
+    _run([ursa, "self", "update"], env=env)
+    assert list(checkout.parent.iterdir()) == [checkout]

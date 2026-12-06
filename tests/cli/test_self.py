@@ -32,7 +32,21 @@ def isolated_uv_tool(monkeypatch, tmp_path):
         '{ name = "pytest", specifier = ">=8" }',
     )
     uv = tmp_path / "bin" / "uv"
-    execv = MagicMock(side_effect=SystemExit(0))
+
+    def install(argv):
+        if argv[2] == "install":
+            requirement = argv[-1]
+            if " @ file:" in requirement:
+                directory = _checkout_from_requirement(requirement)
+                _receipt(
+                    receipt,
+                    f'{{ name = "ursa-ai", directory = "{directory.as_posix()}" }}',
+                )
+            else:
+                _receipt(receipt, '{ name = "ursa-ai" }')
+        return 0
+
+    run_uv = MagicMock(side_effect=install)
     monkeypatch.setattr("ursa.cli.inject_truststore_into_ssl", lambda: None)
     monkeypatch.setattr(
         "ursa.cli.self._uv_install",
@@ -42,8 +56,8 @@ def isolated_uv_tool(monkeypatch, tmp_path):
         "ursa.cli.self.get_package_repository",
         lambda: "https://example.test/ursa.git",
     )
-    monkeypatch.setattr("ursa.cli.self.os.execv", execv)
-    return {"execv": execv, "receipt": receipt, "source": source, "uv": uv}
+    monkeypatch.setattr("ursa.cli.self._run_uv", run_uv)
+    return {"run_uv": run_uv, "receipt": receipt, "source": source, "uv": uv}
 
 
 @pytest.mark.parametrize("option", ["--config", "--defaults-json"])
@@ -137,9 +151,9 @@ def test_self_modify_commands_are_isolated(
         main(["self", *arguments])
 
     uv = str(isolated_uv_tool["uv"])
-    isolated_uv_tool["execv"].assert_called_once()
-    executable, argv = isolated_uv_tool["execv"].call_args.args
-    assert executable == uv and argv[-len(expected_tail) :] == expected_tail
+    isolated_uv_tool["run_uv"].assert_called_once()
+    (argv,) = isolated_uv_tool["run_uv"].call_args.args
+    assert argv[0] == uv and argv[-len(expected_tail) :] == expected_tail
 
 
 def test_self_update_command_is_isolated(isolated_uv_tool):
@@ -147,28 +161,28 @@ def test_self_update_command_is_isolated(isolated_uv_tool):
         main(["self", "update"])
 
     uv = str(isolated_uv_tool["uv"])
-    executable, argv = isolated_uv_tool["execv"].call_args.args
-    assert executable == uv and argv[-2:] == [
+    (argv,) = isolated_uv_tool["run_uv"].call_args.args
+    assert argv[0] == uv and argv[-2:] == [
         "--compile-bytecode",
         TOOL_PACKAGE,
     ]
 
 
-def test_self_management_rejects_non_uv_install_without_exec(
+def test_self_management_rejects_non_uv_install_without_running_uv(
     monkeypatch, tmp_path
 ):
-    execv = MagicMock(side_effect=AssertionError("process replaced"))
+    run_uv = MagicMock(side_effect=AssertionError("uv started"))
     monkeypatch.setattr("ursa.cli.inject_truststore_into_ssl", lambda: None)
     monkeypatch.setattr(
         "ursa.cli.self._uv_install",
         MagicMock(side_effect=SystemExit("not installed with uv tool install")),
     )
-    monkeypatch.setattr("ursa.cli.self.os.execv", execv)
+    monkeypatch.setattr("ursa.cli.self._run_uv", run_uv)
 
     with pytest.raises(SystemExit, match="not installed with"):
         main(["self", "update"])
 
-    execv.assert_not_called()
+    run_uv.assert_not_called()
 
 
 def test_upgrade_requirement_uses_selected_extras(tmp_path):
@@ -343,7 +357,7 @@ def test_patch_checkout_uses_base_and_applies_in_order(
         main(["self", "modify", *arguments, "--extra", "fm", "--with", "tox"])
     assert exited.value.code == 0
 
-    argv = isolated_uv_tool["execv"].call_args.args[1]
+    argv = isolated_uv_tool["run_uv"].call_args.args[0]
     assert argv[-5:-1] == ["--with", "pytest>=8", "--with", "tox"]
     assert argv[-1].startswith("ursa-ai[dashboard,fm] @ ")
     checkout = _checkout_from_requirement(argv[-1])
@@ -478,7 +492,7 @@ def test_patch_series_ignores_cover_letters(
         main(arguments)
     assert exited.value.code == 0
     checkout = _checkout_from_requirement(
-        isolated_uv_tool["execv"].call_args.args[1][-1]
+        isolated_uv_tool["run_uv"].call_args.args[0][-1]
     )
     expected_ref = "main" if base_source == "explicit" else "base"
     assert _git(checkout, "rev-parse", "HEAD") == _git(
@@ -551,7 +565,7 @@ def test_mailbox_failure_leaves_installation_untouched(
             "--patch",
             *map(str, files),
         ])
-    isolated_uv_tool["execv"].assert_not_called()
+    isolated_uv_tool["run_uv"].assert_not_called()
     assert isolated_uv_tool["receipt"].read_bytes() == receipt_before
     sources = isolated_uv_tool["receipt"].parent.parent.with_name(
         "ursa-sources"
@@ -589,7 +603,7 @@ def test_clean_drops_old_patches_and_keeps_explicit_additions(
     with pytest.raises(SystemExit, match="0"):
         main(arguments)
 
-    argv = isolated_uv_tool["execv"].call_args.args[1]
+    argv = isolated_uv_tool["run_uv"].call_args.args[0]
     assert argv[-3:-1] == ["--with", "tox"]
     assert "pytest>=8" not in argv
     if replace_patches:
@@ -603,8 +617,8 @@ def test_clean_drops_old_patches_and_keeps_explicit_additions(
         assert _git(new_checkout, "write-tree") == _git(
             patch_repository, "rev-parse", "base^{tree}"
         )
-    # Preparing the clean install must leave the old source intact.
-    assert (old_checkout / "message.txt").read_text() == "first\n"
+    assert not old_checkout.exists()
+    assert list(new_checkout.parent.iterdir()) == [new_checkout]
 
 
 @pytest.mark.parametrize("source", ["upstream", "receipt"])
@@ -628,7 +642,7 @@ def test_patch_without_git_repo_uses_existing_source(
         main(["self", "modify", "--patch", str(patch)])
 
     checkout = _checkout_from_requirement(
-        isolated_uv_tool["execv"].call_args.args[1][-1]
+        isolated_uv_tool["run_uv"].call_args.args[0][-1]
     )
     assert (checkout / "message.txt").read_text() == "first\n"
     assert (checkout / "later.txt").exists() == (source == "upstream")
@@ -680,6 +694,105 @@ def test_patch_decodes_receipt_revision(
     assert (checkout / "message.txt").read_text() == "first\n"
 
 
+@pytest.mark.parametrize("status", [0, 7])
+@pytest.mark.parametrize("ref", ["main", "HEAD", "refs/heads/main"])
+def test_update_reuses_checkout_and_restores_source_on_failure(
+    isolated_uv_tool, patch_repository, status, ref
+):
+    receipt = isolated_uv_tool["receipt"]
+    checkout = _checkout_from_requirement(
+        build_upgrade_requirement(
+            receipt, git_repo=str(patch_repository), ref=ref
+        )
+    )
+    obsolete = _checkout_from_requirement(
+        build_upgrade_requirement(
+            receipt, git_repo=str(patch_repository), ref="base"
+        )
+    )
+    _receipt(
+        receipt, f'{{ name = "ursa-ai", directory = "{checkout.as_posix()}" }}'
+    )
+    old_commit = _git(checkout, "rev-parse", "HEAD")
+    (patch_repository / "message.txt").write_text("updated\n")
+    _git(patch_repository, "commit", "-am", "Advance upstream")
+    isolated_uv_tool["run_uv"].side_effect = None
+    isolated_uv_tool["run_uv"].return_value = status
+
+    with pytest.raises(SystemExit) as exited:
+        main(["self", "update"])
+
+    assert exited.value.code == status
+    assert isolated_uv_tool["run_uv"].call_args.args[0][1:3] == [
+        "tool",
+        "upgrade",
+    ]
+    assert _git(checkout, "rev-parse", "HEAD") == (
+        _git(patch_repository, "rev-parse", "main")
+        if status == 0
+        else old_commit
+    )
+    assert set(checkout.parent.iterdir()) == (
+        {checkout} if status == 0 else {checkout, obsolete}
+    )
+    assert isolated_uv_tool["source"].is_dir()
+
+
+def test_failed_install_removes_replacement_checkout(
+    isolated_uv_tool, patch_repository, tmp_path
+):
+    receipt = isolated_uv_tool["receipt"]
+    patch = tmp_path / "change.patch"
+    patch.write_text(_git(patch_repository, "diff", "base", "first"))
+    checkout = _checkout_from_requirement(
+        build_upgrade_requirement(
+            receipt, git_repo=str(patch_repository), ref="base", patches=[patch]
+        )
+    )
+    _receipt(
+        receipt, f'{{ name = "ursa-ai", directory = "{checkout.as_posix()}" }}'
+    )
+    receipt_before = receipt.read_bytes()
+    isolated_uv_tool["run_uv"].side_effect = None
+    isolated_uv_tool["run_uv"].return_value = 7
+
+    with pytest.raises(SystemExit) as exited:
+        main(["self", "modify", "--clean"])
+
+    assert exited.value.code == 7
+    assert receipt.read_bytes() == receipt_before
+    assert list(checkout.parent.iterdir()) == [checkout]
+    assert (checkout / "message.txt").read_text() == "first\n"
+
+
+def test_registry_install_removes_only_owned_checkouts(
+    isolated_uv_tool, patch_repository
+):
+    receipt = isolated_uv_tool["receipt"]
+    checkout = _checkout_from_requirement(
+        build_upgrade_requirement(
+            receipt, git_repo=str(patch_repository), ref="main"
+        )
+    )
+    _receipt(
+        receipt, f'{{ name = "ursa-ai", directory = "{checkout.as_posix()}" }}'
+    )
+    # A similarly named directory and a symlink are not managed clones.
+    unowned = checkout.parent / "checkout-unowned"
+    unowned.mkdir()
+    linked = checkout.parent / "checkout-linked"
+    linked.symlink_to(patch_repository, target_is_directory=True)
+
+    with pytest.raises(SystemExit) as exited:
+        main(["self", "modify", "--version", "1.2.3"])
+
+    assert exited.value.code == 0
+    assert not checkout.exists()
+    assert unowned.is_dir()
+    assert linked.is_symlink()
+    assert patch_repository.is_dir()
+
+
 @pytest.mark.parametrize(
     "failure",
     [
@@ -709,7 +822,7 @@ def test_patch_failure_does_not_replace_installation(
     with pytest.raises(SystemExit, match="Cannot update:"):
         main(["self", "modify", *arguments])
 
-    isolated_uv_tool["execv"].assert_not_called()
+    isolated_uv_tool["run_uv"].assert_not_called()
     assert isolated_uv_tool["receipt"].read_bytes() == receipt_before
     sources = isolated_uv_tool["receipt"].parent.parent.with_name(
         "ursa-sources"
@@ -722,20 +835,20 @@ def test_patch_failure_does_not_replace_installation(
 def test_version_rejects_git_options(isolated_uv_tool, option):
     with pytest.raises(SystemExit, match="--version cannot be combined"):
         main(["self", "modify", "--version", "1.2.3", option, "some-path"])
-    isolated_uv_tool["execv"].assert_not_called()
+    isolated_uv_tool["run_uv"].assert_not_called()
 
 
 @pytest.mark.parametrize("option", ["--git-repo", "--ref"])
 def test_empty_git_options_are_rejected(isolated_uv_tool, option):
     with pytest.raises(SystemExit, match="cannot be empty"):
         main(["self", "modify", option, ""])
-    isolated_uv_tool["execv"].assert_not_called()
+    isolated_uv_tool["run_uv"].assert_not_called()
 
 
 def test_missing_patch_is_rejected(isolated_uv_tool, tmp_path):
     with pytest.raises(SystemExit, match="cannot read patch"):
         main(["self", "modify", "--patch", str(tmp_path / "missing.patch")])
-    isolated_uv_tool["execv"].assert_not_called()
+    isolated_uv_tool["run_uv"].assert_not_called()
 
 
 @pytest.mark.parametrize("with_patches", [False, True])

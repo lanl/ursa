@@ -96,7 +96,9 @@ ursa self modify --clean --extra fm
 `--git-repo` accepts a Git URL (including SSH) or a local repository path.
 Repository locations, including scp-style SSH locations, are passed to Git
 without rewriting their remote paths. Git creates the checkout and uv installs
-from it; `self update` refreshes unpatched Git installs at their selected ref.
+from it; `self update` fetches into the same unpatched checkout at its selected ref.
+It uses `uv tool upgrade` to preserve uv's saved resolver and build options,
+including private indexes and `find-links`.
 Without `--ref`, it selects that repository's default branch. With no repository
 override, Git operations use the installation's existing Git source, or URSA's
 upstream repository if it has none.
@@ -118,6 +120,11 @@ with `--git-repo` or `--patch`.
 Patches require Git and are applied to a separate checkout. URSA starts the
 installation only after every patch applies successfully. The patched checkout
 is retained in an `ursa-sources` directory beside the uv tool directory.
+Only the active managed checkout is retained. Changing sources or patches stages
+a replacement, then removes superseded managed checkouts after installation
+succeeds. A failed installation discards the replacement or restores the previous
+revision when updating in place. Switching to a registry release removes the
+managed checkout after that installation succeeds.
 Later `self update` and changes to extras or additional packages reuse that
 local source, retaining the patches. `--clean` clears existing extras,
 additional packages, and patches. Unless another source or patch set is selected,
