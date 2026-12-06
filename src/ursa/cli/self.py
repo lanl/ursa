@@ -15,7 +15,7 @@ from argparse import SUPPRESS
 from importlib.metadata import PackageNotFoundError, distribution, metadata
 from importlib.metadata import version as package_version
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
 
 TOOL_PACKAGE = "ursa-ai"
@@ -583,7 +583,7 @@ def _git_checkout(
                     selected_ref = parent.stdout.strip()
         if selected_ref is None and git_repo is None:
             selected_ref = (
-                original.get("git", "").partition("?rev=")[2]
+                unquote(original.get("git", "").partition("?rev=")[2])
                 or next(
                     filter(None, map(original.get, ("branch", "tag", "rev"))),
                     None,

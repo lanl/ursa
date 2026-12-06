@@ -2,7 +2,7 @@ import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
-from urllib.parse import unquote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 from urllib.request import url2pathname
 
 import pytest
@@ -655,6 +655,28 @@ def test_explicit_ref_overrides_patch_base(
     )
     checkout = _checkout_from_requirement(requirement)
     assert (checkout / "later.txt").exists()
+    assert (checkout / "message.txt").read_text() == "first\n"
+
+
+@pytest.mark.parametrize(
+    "branch", ["feature/abc", "feature+abc", "feature%2Fabc"]
+)
+def test_patch_decodes_receipt_revision(
+    isolated_uv_tool, patch_repository, tmp_path, branch
+):
+    _git(patch_repository, "branch", branch, "base")
+    receipt = _receipt(
+        isolated_uv_tool["receipt"],
+        f'{{ name = "ursa-ai", git = "{patch_repository.as_uri()}?rev={quote(branch, safe="")}" }}',
+    )
+    patch = tmp_path / "change.patch"
+    patch.write_text(_git(patch_repository, "diff", "base", "first"))
+    checkout = _checkout_from_requirement(
+        build_upgrade_requirement(receipt, patches=[patch])
+    )
+    assert _git(checkout, "rev-parse", "HEAD") == _git(
+        patch_repository, "rev-parse", "base"
+    )
     assert (checkout / "message.txt").read_text() == "first\n"
 
 
