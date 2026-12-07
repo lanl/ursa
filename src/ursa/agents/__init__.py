@@ -16,6 +16,7 @@ _lazy_attrs: dict[str, tuple[str, str]] = {
     "DeepReviewAgent": (".deep_review_agent", "DeepReviewAgent"),
     "HypothesizerAgent": (".hypothesizer_agent", "HypothesizerAgent"),
     "LammpsAgent": (".lammps_agent", "LammpsAgent"),
+    "MLIPFineTuningAgent": (".mlip_finetuning_agent", "MLIPFineTuningAgent"),
     "make_git_agent": (".git_agent", "make_git_agent"),
     "MaterialsProjectAgent": (".mp_agent", "MaterialsProjectAgent"),
     "PlanningAgent": (".planning_agent", "PlanningAgent"),
