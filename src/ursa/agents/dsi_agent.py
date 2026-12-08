@@ -341,7 +341,10 @@ class DSIAgent(AgentWithTools, BaseAgent[DSIState]):
 
         # Combine. The context goes into the per-request system prompt (see
         # _response_node), not the history, where the sanitizer would drop it.
-        self._question_context = "\n\n".join(system_parts)
+        # The fields are cleared below, so a follow-up question with nothing
+        # newly loaded keeps the context built for the last load.
+        if len(system_parts) > 1 or not self._question_context:
+            self._question_context = "\n\n".join(system_parts)
         messages = [HumanMessage(content=human_msg)]
 
         # clear

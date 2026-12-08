@@ -37,6 +37,27 @@ def test_dsi_context_reaches_every_question_of_a_thread(tmp_path):
     assert "SCHEMA_ONE" not in llm.calls[1][0].content
 
 
+def test_dsi_context_is_kept_for_follow_up_questions(tmp_path):
+    extraskip("dsi")
+    from ursa.agents.dsi_agent import DSIAgent
+
+    llm = RecordingChatModel()
+    agent = DSIAgent(llm=llm, workspace=tmp_path, checkpointer=InMemorySaver())
+
+    agent.db_schema = "SCHEMA_ONE"
+    agent.master_database_path = "/data/one.db"
+    _ask(agent, "first question", "t")
+    # Nothing is loaded between the questions; craft_message cleared the fields.
+    _ask(agent, "follow-up question", "t")
+    agent.db_schema = "SCHEMA_TWO"
+    _ask(agent, "question after a new load", "t")
+
+    first, follow_up, reloaded = (request[0].content for request in llm.calls)
+    assert "SCHEMA_ONE" in first and "/data/one.db" in first
+    assert "SCHEMA_ONE" in follow_up and "/data/one.db" in follow_up
+    assert "SCHEMA_TWO" in reloaded and "SCHEMA_ONE" not in reloaded
+
+
 def test_dsi_context_persists_across_a_tool_loop(tmp_path):
     extraskip("dsi")
     from langchain_core.messages import AIMessage
