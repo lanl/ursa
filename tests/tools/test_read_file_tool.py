@@ -1,4 +1,6 @@
 import os
+import socket
+import threading
 from pathlib import Path
 
 import pytest
@@ -229,6 +231,40 @@ def test_download_file_rejects_paths_outside_workspace(
 
     assert "resolves outside workspace directory" in result
     assert not (outside / "file.txt").exists()
+
+
+def test_download_file_gives_up_on_a_server_that_never_answers(
+    monkeypatch,
+    tmp_path: Path,
+    chat_model: BaseChatModel,
+):
+    monkeypatch.setattr(
+        "ursa.tools.read_file_tool.DOWNLOAD_TIMEOUT_SECONDS", 0.2
+    )
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    results = []
+    with socket.socket() as silent_server:
+        silent_server.bind(("127.0.0.1", 0))
+        silent_server.listen(1)
+        port = silent_server.getsockname()[1]
+        download = threading.Thread(
+            target=lambda: results.append(
+                download_file_tool.func(
+                    url=f"http://127.0.0.1:{port}/file.txt",
+                    output_path="file.txt",
+                    runtime=make_runtime(tmp_path, llm=chat_model),
+                )
+            ),
+            daemon=True,
+        )
+        download.start()
+        download.join(10)
+        answers = list(results)
+
+    assert answers, "the download was still waiting after 10 seconds"
+    assert answers[0].startswith("Error downloading file:")
+    assert "timed out" in answers[0]
+    assert not (tmp_path / "file.txt").exists()
 
 
 def _read_skill(path, workspace, chat_model):

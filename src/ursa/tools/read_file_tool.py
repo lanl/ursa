@@ -17,6 +17,9 @@ from ursa.util.types import (
     validate_ascii,
 )
 
+# Applies to the connection and to each read, not to the whole download.
+DOWNLOAD_TIMEOUT_SECONDS = 30
+
 
 def _validate_read_path(
     filename: str, workspace: Path
@@ -136,7 +139,9 @@ def download_file_tool(
 
     try:
         # Download
-        response = requests.get(url, stream=True)
+        response = requests.get(
+            url, stream=True, timeout=DOWNLOAD_TIMEOUT_SECONDS
+        )
         response.raise_for_status()
 
         # Ensure directory exists
