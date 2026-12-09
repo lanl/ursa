@@ -269,9 +269,15 @@ class RunCommandCard(EventCard):
         text = str(output or "")
         if text.startswith("STDOUT:\n") and "\nSTDERR:\n" in text:
             stdout, stderr = text[len("STDOUT:\n") :].split("\nSTDERR:\n", 1)
+            stderr, exit_marker, exit_code = stderr.rpartition("\nEXIT CODE: ")
+            if not exit_marker:
+                stderr, exit_code = exit_code, ""
             if stdout and stderr:
-                return f"STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
-            text = stdout or stderr
+                text = f"STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
+            else:
+                text = stdout or stderr
+            if exit_code:
+                text = f"{text.rstrip()}\nEXIT CODE: {exit_code}".lstrip()
         return text.rstrip()
 
     def set_expanded(self, expanded: bool) -> None:
