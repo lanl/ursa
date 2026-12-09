@@ -180,6 +180,89 @@ def test_edit_code_noop_when_old_code_missing(
     assert store.get(("workspace", "file_edit"), "script.py") is None
 
 
+def test_edit_code_refuses_an_empty_old_code(
+    tmp_path: Path, chat_model: BaseChatModel
+):
+    target = tmp_path / "script.py"
+    target.write_text("print('hello')\n", encoding="utf-8")
+
+    result = edit_code.func(
+        old_code="",
+        new_code="import os\n",
+        filename="script.py",
+        runtime=make_runtime(tmp_path, llm=chat_model),
+    )
+
+    assert result == "No changes made to script.py: 'old_code' is empty."
+    assert target.read_text(encoding="utf-8") == "print('hello')\n"
+
+
+@pytest.mark.parametrize(
+    "before, old_code, new_code, after",
+    [
+        (
+            b"a = 1\r\nb = 2\r\nc = 3\r\n",
+            "b = 2\n",
+            "b = 20\nd = 4\n",
+            b"a = 1\r\nb = 20\r\nd = 4\r\nc = 3\r\n",
+        ),
+        (
+            b"a = 1\r\nb = 2\r\nc = 3\r\n",
+            "b = 2",
+            "b = 20\nd = 4",
+            b"a = 1\r\nb = 20\r\nd = 4\r\nc = 3\r\n",
+        ),
+        (
+            b"a = 1\r\nb = 2\r\nc = 3\r\n",
+            "\n",
+            "\n\n",
+            b"a = 1\r\n\r\nb = 2\r\nc = 3\r\n",
+        ),
+        (
+            b"a = 1\nb = 2\nc = 3\n",
+            "b = 2\n",
+            "b = 20\r\nd = 4\r\n",
+            b"a = 1\nb = 20\nd = 4\nc = 3\n",
+        ),
+        (
+            b"a = 1\r\nb = 2\r\nc = 3\r\n",
+            "b = 2\r\n",
+            "b = 20\r\n",
+            b"a = 1\r\nb = 20\r\nc = 3\r\n",
+        ),
+        (b"a = 1\rb = 2\r\n", "b = 2", "b = 20", b"a = 1\nb = 20\n"),
+    ],
+    ids=[
+        "crlf",
+        "crlf_single_line_match",
+        "crlf_newline_only_match",
+        "lf",
+        "crlf_arguments",
+        "crlf_with_lone_cr",
+    ],
+)
+def test_edit_code_keeps_the_line_endings_of_the_file(
+    tmp_path: Path,
+    chat_model: BaseChatModel,
+    before: bytes,
+    old_code: str,
+    new_code: str,
+    after: bytes,
+):
+    target = tmp_path / "script.py"
+    target.write_bytes(before)
+
+    result = edit_code.func(
+        old_code=old_code,
+        new_code=new_code,
+        filename="script.py",
+        runtime=make_runtime(tmp_path, llm=chat_model),
+    )
+
+    assert "updated successfully" in result
+    assert target.read_bytes() == after
+
+
 def test_write_code_with_repo_records_store_entry(
     tmp_path: Path, chat_model: BaseChatModel
 ):
