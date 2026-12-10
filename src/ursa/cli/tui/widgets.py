@@ -47,7 +47,9 @@ from ursa.cli.config import (
 from ursa.cli.runtime import HITL
 from ursa.cli.tui.agent_info import AgentDetails, ToolDetails, load_agent_tools
 from ursa.cli.tui.helpers import _fuzzy_score
+from ursa.cli.tui.terminal_view import TerminalView
 from ursa.cli.tui.tips import random_tip
+from ursa.tools.terminal import TermInfo, TermManager, term_manager
 from ursa.util.inference_providers import (
     ModelLister,
     ProviderConfig,
@@ -185,6 +187,9 @@ class PromptArea(TextArea):
         self.insert("\n")
 
     def action_clear_prompt(self) -> None:
+        if getattr(self.app, "_agent_running", False):
+            self.app.action_cancel_agent()
+            return
         self._remember(self.text)
         self._history_index = len(self.prompt_history)
         self.load_text("")
@@ -1247,6 +1252,120 @@ class InformationScreen(ModalScreen[None]):
 
     def action_page_down(self) -> None:
         self._scroll_view().action_page_down()
+
+
+class TermsScreen(ModalScreen[None]):
+    """Tabbed, view-only display of managed terminal sessions."""
+
+    BINDINGS = [
+        Binding("escape,q", "close", "Close", priority=True),
+    ]
+
+    def __init__(
+        self,
+        terminals: Sequence[TermInfo],
+        *,
+        manager: TermManager = term_manager,
+        refresh_interval: float = 0.5,
+    ) -> None:
+        super().__init__()
+        self.terminals = tuple(
+            sorted(terminals, key=lambda term: term.creation_order)
+        )
+        self.manager = manager
+        self.refresh_interval = refresh_interval
+        self._refresh_timer: Timer | None = None
+        self._tabs: TabbedContent | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="terminals"):
+            yield Static("Terminals", id="terminals-title")
+            if not self.terminals:
+                yield Static(
+                    "No managed terminal sessions.",
+                    classes="terminals-empty",
+                )
+                return
+            newest_pane = f"terminal-tab-{self.terminals[-1].term_id}"
+            with TabbedContent(initial=newest_pane, id="terminal-tabs") as tabs:
+                self._tabs = tabs
+                for terminal in self.terminals:
+                    term_id = terminal.term_id
+                    with TabPane(
+                        term_id,
+                        id=f"terminal-tab-{term_id}",
+                    ):
+                        yield TerminalView(
+                            term_id,
+                            manager=self.manager,
+                            id=f"terminal-view-{term_id}",
+                        )
+
+    def on_mount(self) -> None:
+        if hasattr(self.manager, "terminals"):
+            self._refresh_timer = self.set_interval(
+                self.refresh_interval,
+                self._sync_terminals,
+            )
+
+    def on_unmount(self) -> None:
+        if self._refresh_timer is not None:
+            self._refresh_timer.stop()
+            self._refresh_timer = None
+
+    async def _sync_terminals(self) -> None:
+        manager_terminals = getattr(self.manager, "terminals", None)
+        if (
+            manager_terminals is None
+            or self._tabs is None
+            or not self.is_mounted
+        ):
+            return
+        latest = tuple(
+            sorted(manager_terminals(), key=lambda term: term.creation_order)
+        )
+        if latest == self.terminals:
+            return
+        previous_ids = [terminal.term_id for terminal in self.terminals]
+        latest_ids = [terminal.term_id for terminal in latest]
+        if not latest_ids:
+            return
+
+        added = [term for term in latest if term.term_id not in previous_ids]
+        removed = [
+            term_id for term_id in previous_ids if term_id not in latest_ids
+        ]
+
+        for term_id in removed:
+            await self._tabs.remove_pane(f"terminal-tab-{term_id}")
+
+        previous_active = self._tabs.active
+        for terminal in added:
+            term_id = terminal.term_id
+            await self._tabs.add_pane(
+                TabPane(
+                    term_id,
+                    TerminalView(
+                        term_id,
+                        manager=self.manager,
+                        id=f"terminal-view-{term_id}",
+                    ),
+                    id=f"terminal-tab-{term_id}",
+                )
+            )
+
+        self.terminals = latest
+        if added and previous_active == f"terminal-tab-{previous_ids[-1]}":
+            self._tabs.active = f"terminal-tab-{latest_ids[-1]}"
+        elif previous_active in {
+            f"terminal-tab-{term_id}" for term_id in latest_ids
+        }:
+            self._tabs.active = previous_active
+        else:
+            self._tabs.active = f"terminal-tab-{latest_ids[-1]}"
+
+    def action_close(self) -> None:
+        self.dismiss(None)
 
 
 def _markdown_cell(value: object) -> str:

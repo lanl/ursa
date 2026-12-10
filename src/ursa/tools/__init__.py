@@ -12,6 +12,7 @@ _LAZY_TOOLS = {
     "download_file_tool": ".read_file_tool",
     "read_file": ".read_file_tool",
     "run_command": ".run_command_tool",
+    "get_supported_term_tools": ".term_tool",
     "list_workspace_files": ".workspace_tools",
     "edit_code": ".write_code_tool",
     "write_code": ".write_code_tool",
