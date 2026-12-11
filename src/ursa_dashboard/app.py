@@ -110,6 +110,7 @@ from .credentials import (
     credential_id,
     credential_status,
     credential_target,
+    read_api_key,
     resolve_api_key,
     session_credential_id,
     store_api_key,
@@ -178,7 +179,9 @@ from .user_config import (
     ConfigConflictError,
     UserConfigEdit,
     UserConfigStore,
+    default_config_path,
     probe_model,
+    starter_config_from_dashboard_settings,
 )
 
 
@@ -248,6 +251,8 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
         credential_store=credential_store,
     )
     settings_store = SettingsStore(rm.dashboard_root)
+    had_legacy_dashboard_settings = settings_store.path.is_file()
+    dashboard_settings = settings_store.load()
     dashboard_config = str(
         os.environ.get("URSA_DASHBOARD_CONFIG", "") or ""
     ).strip()
@@ -259,11 +264,57 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     def _effective_settings():
         return config_resolver.resolve(settings_store.load())[0]
 
-    provider_ursa_config = config_resolver.resolve(settings_store.load())[1]
+    provider_ursa_config = config_resolver.resolve(dashboard_settings)[1]
     inference_providers = dict(provider_ursa_config.inference_providers)
+    legacy_starter = None
+    legacy_secrets: dict[str, str] = {}
+    legacy_migration_failures: set[str] = set()
+    user_config_path = default_config_path()
+    if had_legacy_dashboard_settings and not user_config_path.is_file():
+        legacy_starter = starter_config_from_dashboard_settings(
+            dashboard_settings.model_dump(mode="python")
+        )
+        for section_name, kind, model_key in (
+            ("llm", "llm", "llm_model"),
+            ("embedding", "embedding", "emb_model"),
+        ):
+            section = getattr(dashboard_settings, section_name)
+            if section.credential_source != "stored" or not section.model:
+                continue
+            provider_name = (legacy_starter.get(model_key) or {}).get(
+                "inference_provider"
+            )
+            if not provider_name:
+                continue
+            try:
+                legacy = read_api_key(
+                    credential_store,
+                    credential_id=credential_id(dashboard_group, kind),
+                )
+            except (CredentialConfigurationError, CredentialStoreError):
+                legacy = None
+            expected_target = credential_target(
+                section.model_dump(mode="python")
+            )
+            if legacy is None or legacy[1] != expected_target:
+                legacy_migration_failures.add(provider_name)
+                continue
+            previous = legacy_secrets.setdefault(provider_name, legacy[0])
+            if previous != legacy[0]:
+                legacy_secrets.pop(provider_name, None)
+                legacy_migration_failures.add(provider_name)
+                continue
+            legacy_starter["inference_providers"][provider_name]["api_key"] = {
+                "keyring": True
+            }
+
     user_config_store = UserConfigStore(
         group=dashboard_group,
         credential_store=KeyringCredentialStore(service_name="ursa"),
+        path=user_config_path,
+        starter_config=legacy_starter,
+        legacy_secrets=legacy_secrets,
+        legacy_migration_failures=legacy_migration_failures,
     )
 
     dashboard_use_web = str(
