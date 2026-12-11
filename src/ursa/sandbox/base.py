@@ -6,6 +6,7 @@
 
 
 import os
+import platform
 import signal
 import subprocess
 from abc import ABC, abstractmethod
@@ -29,6 +30,34 @@ def network_access_enabled() -> bool:
         os.getenv(name, "1") == "1"
         for name in ("URSA_NETWORK_ACCESS", "URSA_ACCESS_NETWORK")
     )
+
+
+def validate_network_sandbox_configuration() -> None:
+    """Reject no-network settings that cannot provide command isolation."""
+    if network_access_enabled():
+        return
+    policy = "URSA_NETWORK_ACCESS/URSA_ACCESS_NETWORK=0"
+    if platform.system() == "Windows":
+        raise RuntimeError(
+            f"{policy} cannot provide command network protection on Windows "
+            "because URSA does not currently implement a Windows sandbox. "
+            "Unset the network policy variables or run URSA on Linux/macOS "
+            "with URSA_SBX=1."
+        )
+    if os.getenv("URSA_SBX", "1") != "1":
+        raise RuntimeError(
+            f"{policy} is incompatible with URSA_SBX=0 because command "
+            "network isolation requires the sandbox. Set URSA_SBX=1, or "
+            "unset URSA_NETWORK_ACCESS and URSA_ACCESS_NETWORK if network "
+            "isolation is not wanted."
+        )
+    if os.getenv("URSA_SAFETY_LEVEL", "").strip().lower() == "yolo":
+        raise RuntimeError(
+            f"{policy} is incompatible with URSA_SAFETY_LEVEL=yolo because "
+            "yolo disables the command sandbox. Use URSA_SAFETY_LEVEL=none "
+            "to skip model safety checks while retaining URSA_SBX=1, or "
+            "unset the network policy variables."
+        )
 
 
 def parse_extra_writable_paths(

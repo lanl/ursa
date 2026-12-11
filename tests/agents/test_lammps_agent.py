@@ -7,6 +7,12 @@ from tests.composite_helpers import CompositeFakeModel
 from ursa.agents.lammps_agent import LammpsAgent
 
 
+@pytest.fixture(autouse=True)
+def enable_network_for_existing_tests(monkeypatch):
+    monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
+    monkeypatch.delenv("URSA_ACCESS_NETWORK", raising=False)
+
+
 class EventRecorder:
     def __init__(self):
         self.events = []
@@ -82,6 +88,17 @@ def test_run_lammps_emits_terminal_event_for_cpu_and_gpu(
     assert captured["kwargs"]["cwd"] == tmp_path
     assert result["run_returncode"] == 1
     assert result["run_history"][-1]["attempt"] == 1
+
+
+def test_lammps_agent_is_disabled_by_no_network_policy(monkeypatch, tmp_path):
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    model = CompositeFakeModel(messages=iter([AIMessage(content="unused")]))
+
+    with pytest.raises(
+        RuntimeError,
+        match="LAMMPS subprocesses execute outside the run_command network sandbox",
+    ):
+        LammpsAgent(model, workspace=tmp_path)
 
 
 def test_result_summarizer_is_a_retained_child_subgraph(monkeypatch, tmp_path):

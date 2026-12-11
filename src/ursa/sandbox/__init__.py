@@ -7,6 +7,9 @@ from ursa.sandbox.base import (
 from ursa.sandbox.base import (
     parse_extra_writable_paths as parse_extra_writable_paths,
 )
+from ursa.sandbox.base import (
+    validate_network_sandbox_configuration as validate_network_sandbox_configuration,
+)
 from ursa.sandbox.linux import LinuxBwrapSandbox as LinuxBwrapSandbox
 from ursa.sandbox.mac import MacSandbox as MacSandbox
 from ursa.sandbox.win import WindowsSandbox as WindowsSandbox

@@ -922,6 +922,21 @@ async def test_reconfigure_models_reports_validation_failure_without_change(
     assert hitl.config.llm_model.model == "gpt-5.4"
 
 
+async def test_no_network_hides_acquisition_agents_from_tui(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Linux")
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    _stub_hitl_dependencies(monkeypatch)
+
+    hitl = HITL(UrsaConfig(workspace=tmp_path))
+
+    assert "arxiv" not in hitl.agents
+    assert "web" not in hitl.agents
+    assert "osti" not in hitl.agents
+    await hitl.aclose()
+
+
 @pytest.mark.parametrize(
     "agent_name",
     [

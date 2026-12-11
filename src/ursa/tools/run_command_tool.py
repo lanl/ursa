@@ -19,6 +19,7 @@ from ursa.sandbox import (
     _disable_sbx_suggestion,
     network_access_enabled,
     parse_extra_writable_paths,
+    validate_network_sandbox_configuration,
 )
 from ursa.util.events import ToolEvents
 from ursa.util.rendering import event_artifact
@@ -141,6 +142,7 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
             extra_writable_paths = parse_extra_writable_paths(
                 "URSA_EXTRA_WRITABLE_PATHS"
             )
+            validate_network_sandbox_configuration()
             match (pf := platform.system()), prompt_level.lower(), enable_sbx:
                 # NOTE:
                 # * No sandbox if URSA_SAFETY_LEVEL=yolo or URSA_SBX=0

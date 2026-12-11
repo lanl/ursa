@@ -12,6 +12,7 @@ from ursa.prompt_library.git_prompts import compose_git_prompt
 
 # Lazy import to avoid circular deps at module level
 from ursa.prompt_library.go_prompts import go_language_prompt
+from ursa.sandbox import network_access_enabled
 from ursa.tools.git_tools import GIT_TOOLS
 from ursa.tools.go_tools import GO_TOOLS
 from ursa.tools.write_code_tool import write_code_with_repo
@@ -52,6 +53,13 @@ class GitAgent(ExecutionAgent):
         safe_codes: list[str] | None = None,
         **kwargs,
     ):
+        if not network_access_enabled():
+            raise RuntimeError(
+                f"{type(self).__name__} requires network access and is disabled "
+                "when URSA network access is disallowed. Git commit hooks and language "
+                "tool subprocesses execute outside the run_command network "
+                "sandbox."
+            )
         extra_tools: list[BaseTool] = [*GIT_TOOLS, write_code_with_repo]
         if language_tools:
             extra_tools.extend(language_tools)

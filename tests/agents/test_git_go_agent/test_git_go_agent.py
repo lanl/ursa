@@ -34,6 +34,24 @@ def _message_stream(content: str) -> Iterator[AIMessage]:
         yield AIMessage(content=content)
 
 
+@pytest.fixture(autouse=True)
+def enable_network_for_existing_tests(monkeypatch):
+    monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
+    monkeypatch.delenv("URSA_ACCESS_NETWORK", raising=False)
+
+
+def test_git_agents_are_disabled_by_no_network_policy(monkeypatch, tmpdir):
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    chat_model = ToolReadyFakeChatModel(messages=_message_stream("ok"))
+
+    for agent_type in (GitAgent, GitGoAgent):
+        with pytest.raises(
+            RuntimeError,
+            match="Git commit hooks.*outside the run_command network sandbox",
+        ):
+            agent_type(llm=chat_model, workspace=Path(str(tmpdir)))
+
+
 def test_git_go_agent_tools(tmpdir):
     chat_model = ToolReadyFakeChatModel(messages=_message_stream("ok"))
     workspace = Path(str(tmpdir))
