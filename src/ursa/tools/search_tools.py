@@ -3,6 +3,7 @@ from pathlib import Path
 from langchain.tools import ToolRuntime, tool
 
 from ursa.agents import ArxivAgent, OSTIAgent, WebSearchAgent
+from ursa.sandbox import network_access_enabled
 from ursa.util.events import ToolEvents
 
 
@@ -23,6 +24,8 @@ async def run_arxiv_search(
             integer number of papers to return (defaults 3). Request fewer if searching for something
             very specific or a larger number if broadly searching for information. Do not exceeed 10.
     """
+    if not network_access_enabled():
+        return "Network access is disabled"
     events = ToolEvents.from_runtime("run_arxiv_search", runtime)
     try:
         agent = ArxivAgent(
@@ -91,6 +94,8 @@ async def run_web_search(
             integer number of pages to return (defaults 3). Request fewer if searching for something
             very specific or a larger number if broadly searching for information. Do not exceeed 10.
     """
+    if not network_access_enabled():
+        return "Network access is disabled"
     events = ToolEvents.from_runtime("run_web_search", runtime)
     try:
         agent = WebSearchAgent(
@@ -159,6 +164,8 @@ async def run_osti_search(
             integer number of papers to return (defaults 3). Request fewer if searching for something
             very specific or a larger number if broadly searching for information. Do not exceeed 10.
     """
+    if not network_access_enabled():
+        return "Network access is disabled"
     events = ToolEvents.from_runtime("run_osti_search", runtime)
     try:
         agent = OSTIAgent(

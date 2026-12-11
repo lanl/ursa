@@ -8,6 +8,8 @@ import ursa.tools.search_tools as search_tools
 async def test_web_search_dispatches_progress_asynchronously(
     tmp_path, monkeypatch
 ):
+    monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
+    monkeypatch.delenv("URSA_ACCESS_NETWORK", raising=False)
     emitted = []
 
     class FakeEvents:
@@ -55,3 +57,17 @@ async def test_web_search_dispatches_progress_asynchronously(
             {"query": "ursa", "result_chars": 15},
         ),
     ]
+
+
+async def test_web_search_is_blocked_when_network_access_is_disabled(
+    monkeypatch,
+):
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+
+    result = await search_tools.run_web_search.coroutine(
+        prompt="Find evidence",
+        query="ursa",
+        runtime=SimpleNamespace(context=SimpleNamespace()),
+    )
+
+    assert result == "Network access is disabled"

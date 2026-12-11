@@ -77,6 +77,7 @@ from langgraph.types import Command, Overwrite
 from ursa.observability.timing import (
     Telemetry,  # for timing / telemetry / metrics
 )
+from ursa.sandbox import network_access_enabled
 from ursa.security import (
     DEFAULT_GROUP_NAME,
     enforce_model_group_policy,
@@ -2036,6 +2037,14 @@ def _default_tool_error_handler(e: Exception):
     return f"Tool error ({type(e).__name__}): {e}"
 
 
+_NETWORK_TOOL_NAMES = {
+    "download_file_tool",
+    "run_arxiv_search",
+    "run_osti_search",
+    "run_web_search",
+}
+
+
 class AgentWithTools:
     """Mixin that equips an agent with LangGraph tools management."""
 
@@ -2171,6 +2180,13 @@ class AgentWithTools:
             mapping = dict(tools)
         else:
             mapping = {tool.name: tool for tool in tools}
+
+        if not network_access_enabled():
+            mapping = {
+                name: tool
+                for name, tool in mapping.items()
+                if name not in _NETWORK_TOOL_NAMES
+            }
 
         self._tools = mapping
         self.tool_node = ToolNode(

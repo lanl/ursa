@@ -23,6 +23,14 @@ export URSA_SBX=0
 """.strip()
 
 
+def network_access_enabled() -> bool:
+    """Return false when either supported network policy variable disables it."""
+    return all(
+        os.getenv(name, "1") == "1"
+        for name in ("URSA_NETWORK_ACCESS", "URSA_ACCESS_NETWORK")
+    )
+
+
 def parse_extra_writable_paths(
     env_var: str = "URSA_EXTRA_WRITABLE_PATHS",
 ) -> list[Path]:

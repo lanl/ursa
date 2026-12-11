@@ -21,6 +21,8 @@ def fixed_monotonic_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
         "ursa.util.events.monotonic_ns",
         lambda: FIXED_MONOTONIC_TIMESTAMP_NS,
     )
+    monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
+    monkeypatch.delenv("URSA_ACCESS_NETWORK", raising=False)
 
 
 @pytest.mark.parametrize("absolute", [False, True])
@@ -162,6 +164,24 @@ def test_read_file_uses_pdf_reader(
 
     assert result == "pdf contents"
     assert called["path"] == tmp_path / "report.pdf"
+
+
+def test_download_file_is_blocked_when_network_access_is_disabled(
+    monkeypatch, tmp_path: Path, chat_model: BaseChatModel
+):
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    monkeypatch.setattr(
+        "ursa.tools.read_file_tool.requests.get",
+        lambda *args, **kwargs: pytest.fail("network request must not run"),
+    )
+
+    result = download_file_tool.func(
+        url="https://example.com/file.txt",
+        output_path="file.txt",
+        runtime=make_runtime(tmp_path, llm=chat_model),
+    )
+
+    assert result == "Error downloading file: network access is disabled"
 
 
 def test_download_file_rejects_invalid_ascii_output_path_without_cleaning(

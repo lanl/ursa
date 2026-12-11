@@ -3,8 +3,9 @@
 URSA now sandboxes commands executed through `run_command` by default on Linux
 and macOS. Commands can write inside the configured workspace and temporary
 storage; other filesystem locations are read-only unless explicitly allowed.
-File reads and network access remain enabled by default. These restrictions
-apply to `run_command`, not every URSA tool.
+File reads and network access remain enabled by default. Filesystem sandbox
+restrictions apply to `run_command`; the network policy also controls URSA's
+built-in web/search and download tools.
 
 ## Start with sandboxing enabled
 
@@ -20,11 +21,15 @@ To enable sandboxing on Linux and macOS, leave `URSA_SBX` unset or set it to `1`
 Set environment variables before launching URSA. The following examples use a
 POSIX shell on Linux or macOS.
 
-Block network access for sandboxed commands:
+Disable built-in web/search and download tools and block network access for
+sandboxed commands:
 
 ```sh
-URSA_ACCESS_NETWORK=0 ursa
+URSA_NETWORK_ACCESS=0 ursa
 ```
+
+`URSA_ACCESS_NETWORK=0` remains supported as a compatibility alias. Command
+network isolation still requires an active sandbox (`URSA_SBX=1`).
 
 Allow writes to additional existing directories, such as a package cache or
 shared output folder:

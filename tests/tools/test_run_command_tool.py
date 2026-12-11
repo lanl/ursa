@@ -13,7 +13,7 @@ from tests.tools.utils import (
     invoke_with_parent_run,
     make_runtime,
 )
-from ursa.sandbox.base import _run_process_group
+from ursa.sandbox.base import _run_process_group, network_access_enabled
 from ursa.sandbox.mac import MacSandbox
 from ursa.tools.run_command_tool import SafetyAssessment, run_command
 
@@ -30,6 +30,19 @@ def fixed_monotonic_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
     # availability; sandbox backends have their own behavior.
     monkeypatch.setenv("URSA_SBX", "0")
     monkeypatch.delenv("URSA_SAFETY_LEVEL", raising=False)
+    monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
+    monkeypatch.delenv("URSA_ACCESS_NETWORK", raising=False)
+
+
+def test_network_access_policy_supports_both_environment_names(monkeypatch):
+    assert network_access_enabled()
+
+    monkeypatch.setenv("URSA_ACCESS_NETWORK", "0")
+    assert not network_access_enabled()
+    monkeypatch.setenv("URSA_ACCESS_NETWORK", "1")
+
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    assert not network_access_enabled()
 
 
 def _patch_safety_result(
