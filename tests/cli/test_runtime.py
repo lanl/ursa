@@ -927,6 +927,7 @@ async def test_no_network_hides_acquisition_agents_from_tui(
 ):
     monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Linux")
     monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    monkeypatch.setenv("URSA_SBX", "1")
     _stub_hitl_dependencies(monkeypatch)
 
     hitl = HITL(UrsaConfig(workspace=tmp_path))
