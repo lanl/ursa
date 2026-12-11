@@ -4,6 +4,7 @@ import argparse
 import os
 import sys
 
+from ursa.sandbox import validate_network_sandbox_configuration
 from ursa.util.http import inject_truststore_into_ssl
 
 
@@ -42,6 +43,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Enable web-search tools for dashboard-created chat/execution agents",
     )
     args = ap.parse_args(argv)
+
+    try:
+        validate_network_sandbox_configuration()
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
+        return 2
 
     os.environ["URSA_DASHBOARD_GROUP"] = str(args.group or "default")
     if args.config:

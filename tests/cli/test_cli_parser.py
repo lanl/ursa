@@ -1333,6 +1333,33 @@ def test_resolve_ursa_config_use_web_only_fills_missing_values():
     assert resolved.agent_config["prompt"]["temperature"] == 0.2
 
 
+def test_incompatible_network_policy_exits_cleanly(monkeypatch, capsys):
+    monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Linux")
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    monkeypatch.setenv("URSA_SBX", "0")
+
+    with pytest.raises(SystemExit) as exc_info:
+        main([])
+
+    assert exc_info.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "incompatible with URSA_SBX=0" in stderr
+    assert "Traceback" not in stderr
+
+
+def test_network_policy_overrides_use_web(monkeypatch):
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    config = UrsaConfig(
+        use_web=True,
+        agent_config={"chat": {"use_web": True}},
+    )
+
+    resolved = resolve_ursa_config(config)
+
+    assert resolved.use_web is False
+    assert resolved.agent_config["chat"]["use_web"] is False
+
+
 def test_resolve_ursa_config_creates_tmp_workspace():
     config = UrsaConfig(workspace="tmp")
 

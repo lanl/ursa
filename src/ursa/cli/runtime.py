@@ -21,6 +21,10 @@ from ursa.cli.config import (
     UrsaConfig,
     resolve_ursa_config,
 )
+from ursa.sandbox import (
+    network_access_enabled,
+    validate_network_sandbox_configuration,
+)
 from ursa.security import (
     enforce_model_group_policy,
     group_agents_dir,
@@ -230,6 +234,7 @@ class AgentHITL:
 
 class HITL:
     def __init__(self, config: UrsaConfig):
+        validate_network_sandbox_configuration()
         self.inference_provider = config.llm_model.inference_provider
         self.embedding_inference_provider = (
             config.emb_model.inference_provider
@@ -272,6 +277,12 @@ class HITL:
             ("web", "WebSearchAgent", None),
             ("lammps", "LammpsAgent", "lammps"),
         ]:
+            if not network_access_enabled() and agent_class_name in {
+                "ArxivAgent",
+                "OSTIAgent",
+                "WebSearchAgent",
+            }:
+                continue
             if deps is not None and not has_extra(deps):
                 continue
 

@@ -62,6 +62,7 @@ from ursa.rag.persistence import (
     normalize_rag_tool_names,
     rag_agent_dir,
 )
+from ursa.sandbox import network_access_enabled
 from ursa.security import GroupBaseURLPolicyError, enforce_group_base_url_policy
 from ursa.util.inference_providers import (
     list_provider_models,
@@ -266,7 +267,7 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
         credential_store=KeyringCredentialStore(service_name="ursa"),
     )
 
-    dashboard_use_web = str(
+    dashboard_use_web = network_access_enabled() and str(
         os.environ.get("URSA_DASHBOARD_USE_WEB", "")
     ).strip().lower() in {
         "1",
@@ -302,7 +303,10 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         out = dict(agent_init or {})
         if agent_id in web_opt_in_agent_ids:
-            out.setdefault("use_web", dashboard_use_web)
+            if network_access_enabled():
+                out.setdefault("use_web", dashboard_use_web)
+            else:
+                out["use_web"] = False
         if agent_id in rag_tool_agent_ids:
             configured = list(
                 ((tools_settings or {}).get("rag_tools") or [])
