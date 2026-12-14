@@ -9,7 +9,6 @@ async def test_web_search_dispatches_progress_asynchronously(
     tmp_path, monkeypatch
 ):
     monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
-    monkeypatch.delenv("URSA_ACCESS_NETWORK", raising=False)
     emitted = []
 
     class FakeEvents:
