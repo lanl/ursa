@@ -33,7 +33,7 @@ def validate_network_sandbox_configuration() -> None:
     """Reject no-network settings that cannot provide command isolation."""
     if network_access_enabled():
         return
-    policy = "URSA_NETWORK_ACCESS/URSA_ACCESS_NETWORK=0"
+    policy = "URSA_NETWORK_ACCESS=0"
     if platform.system() == "Windows":
         raise RuntimeError(
             f"{policy} cannot provide command network protection on Windows "
