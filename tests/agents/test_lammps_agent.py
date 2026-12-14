@@ -10,7 +10,6 @@ from ursa.agents.lammps_agent import LammpsAgent
 @pytest.fixture(autouse=True)
 def enable_network_for_existing_tests(monkeypatch):
     monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
-    monkeypatch.delenv("URSA_ACCESS_NETWORK", raising=False)
 
 
 class EventRecorder:
