@@ -1,378 +1,209 @@
-# ruff: noqa: TID251
-
-"""Terminal-browser tests for the Textual application."""
-
-from __future__ import annotations
+"""Tests for the session picker and the single, live terminal pane."""
 
 import asyncio
-from datetime import UTC, datetime
 
-from rich.cells import cell_len
-from rich.text import Text
-from textual.widgets import Static, Tab, TabbedContent
+from rich.text import Text  # noqa: TID251
+from textual.containers import ScrollableContainer, VerticalScroll
+from textual.widgets import OptionList, Static
 
 from tests.cli._app_fakes import FakeHITL
+from tests.tui.utils import await_screen, eventually
 from ursa.cli.tui.app import UrsaTextualApp
-from ursa.cli.tui.terminal_view import TerminalView, snapshot_text
+from ursa.cli.tui.event_cards import TermCard
+from ursa.cli.tui.event_handler import TextualEventHandler
+from ursa.cli.tui.turn import Turn
 from ursa.cli.tui.widgets import PromptArea, TermsScreen
-from ursa.tools.terminal import (
-    TerminalRenderSnapshot,
-    TerminalSpan,
-    TerminalStyle,
-    TermInfo,
-)
 
 
-def terminal_info(
-    term_id: str, order: int, *, screen: bool = False
-) -> TermInfo:
-    return TermInfo(
-        term_id=term_id,
-        backend="GhosttyTerm" if screen else "ProcessTerm",
-        created_at=datetime(2026, 1, 1, tzinfo=UTC),
-        creation_order=order,
-        capabilities=frozenset({"read"}),
-        supports_screen=screen,
-    )
-
-
-def snapshot(
-    term_id: str,
-    text: str,
-    *,
-    screen: bool = False,
-    rows: int | None = None,
-    cols: int | None = None,
-    style: TerminalStyle = TerminalStyle(),
-) -> TerminalRenderSnapshot:
-    return TerminalRenderSnapshot(
-        term_id=term_id,
-        spans=(TerminalSpan(text, style),),
-        rows=rows,
-        cols=cols,
-        screen=screen,
-    )
-
-
-class SnapshotManager:
-    def __init__(self, snapshots: dict[str, TerminalRenderSnapshot]) -> None:
-        self.snapshots = snapshots
+class Terminals:
+    def __init__(self, **screens: str):
+        self.screens = screens
         self.calls: list[str] = []
 
-    async def render_snapshot(self, term_id: str) -> TerminalRenderSnapshot:
+    def ids(self):
+        return tuple(self.screens)
+
+    async def styled_screen(self, term_id: str):
         self.calls.append(term_id)
-        value = self.snapshots.get(term_id)
-        if value is None:
-            raise KeyError(term_id)
-        return value
+        return self.screens[term_id]
 
 
-class SlowSnapshotManager(SnapshotManager):
-    def __init__(
-        self,
-        snapshots: dict[str, TerminalRenderSnapshot],
-        release: asyncio.Event,
-    ) -> None:
-        super().__init__(snapshots)
-        self.release = release
-
-    async def render_snapshot(self, term_id: str) -> TerminalRenderSnapshot:
-        self.calls.append(term_id)
-        await self.release.wait()
-        return self.snapshots[term_id]
-
-
-async def test_terms_screen_explains_when_there_are_no_terminals(tmp_path):
-    app = UrsaTextualApp(FakeHITL(tmp_path))
-
-    async with app.run_test(size=(80, 24)) as pilot:
-        app.push_screen(TermsScreen([], manager=SnapshotManager({})))
-        await pilot.pause()
-
-        empty = app.screen.query_one(".terminals-empty", Static)
-        assert str(empty.content) == "No managed terminal sessions."
-        assert not app.screen.query(TabbedContent)
-
-
-async def test_terms_are_oldest_to_newest_with_newest_active_on_right(tmp_path):
-    infos = [terminal_info("newest00", 30), terminal_info("oldest00", 10)]
-    manager = SnapshotManager({
-        info.term_id: snapshot(info.term_id, info.term_id) for info in infos
-    })
-    app = UrsaTextualApp(FakeHITL(tmp_path))
-
-    async with app.run_test(size=(90, 28)) as pilot:
-        app.push_screen(TermsScreen(infos, manager=manager))
-        await pilot.pause()
-
-        tabs = list(app.screen.query(Tab))
-        assert [str(tab.label) for tab in tabs] == ["oldest00", "newest00"]
-        assert app.screen.query_one("#terminal-tabs", TabbedContent).active == (
-            "terminal-tab-newest00"
-        )
-        assert tabs[-1].region.x > tabs[0].region.x
-
-
-async def test_process_terminal_fills_viewport_and_soft_wraps(tmp_path):
-    line = "0123456789" * 20
-    manager = SnapshotManager({"process0": snapshot("process0", line)})
-    app = UrsaTextualApp(FakeHITL(tmp_path))
-
-    async with app.run_test(size=(60, 20)) as pilot:
-        app.push_screen(
-            TermsScreen([terminal_info("process0", 1)], manager=manager)
-        )
-        await pilot.pause()
-
-        view = app.screen.query_one(TerminalView)
-        rendered = view.content
-        assert isinstance(rendered, Text)
-        assert rendered.overflow == "fold"
-        assert not rendered.no_wrap
-        assert view.region.width == view.parent.content_region.width
-        assert view.region.height == view.parent.content_region.height
-        assert view.content_region.width == view.region.width - 2
-        assert view.content_region.height == view.region.height - 2
-        assert view.virtual_size.height > 1
-
-
-async def test_process_terminal_view_is_anchored_to_newest_output(tmp_path):
-    content = "\n".join(f"output-line-{line:03}" for line in range(60))
-    manager = SnapshotManager({"process0": snapshot("process0", content)})
-    app = UrsaTextualApp(FakeHITL(tmp_path))
-
-    async with app.run_test(size=(60, 20)) as pilot:
-        app.push_screen(
-            TermsScreen([terminal_info("process0", 1)], manager=manager)
-        )
-        await pilot.pause()
-        await pilot.pause()
-
-        screenshot = app.export_screenshot(simplify=False)
-        assert "output-line-059" in screenshot
-        assert "output-line-000" not in screenshot
-
-
-async def test_process_terminal_without_captured_output_is_not_blank(tmp_path):
-    manager = SnapshotManager({"process0": snapshot("process0", "")})
-    app = UrsaTextualApp(FakeHITL(tmp_path))
-
-    async with app.run_test(size=(60, 20)) as pilot:
-        app.push_screen(
-            TermsScreen([terminal_info("process0", 1)], manager=manager)
-        )
-        await pilot.pause()
-        await pilot.pause()
-
-        view = app.screen.query_one(TerminalView)
-        assert str(view.content) == (
-            "No output has been captured from this terminal yet."
-        )
-
-
-async def test_ghostty_terminal_keeps_dimensions_and_rich_styling(tmp_path):
-    style = TerminalStyle(
-        foreground=(12, 34, 56),
-        background=(65, 43, 21),
-        bold=True,
-        italic=True,
-        underline=True,
-    )
-    manager = SnapshotManager({
-        "ghost000": snapshot(
-            "ghost000", "styled", screen=True, rows=7, cols=31, style=style
-        )
-    })
-    app = UrsaTextualApp(FakeHITL(tmp_path))
-
-    async with app.run_test(size=(80, 24)) as pilot:
-        app.push_screen(
-            TermsScreen(
-                [terminal_info("ghost000", 1, screen=True)], manager=manager
-            )
-        )
-        await pilot.pause()
-
-        view = app.screen.query_one(TerminalView)
-        rendered = view.content
-        assert isinstance(rendered, Text)
-        assert rendered.no_wrap
-        assert rendered.overflow == "crop"
-        assert view.region.size == (33, 9)
-        assert view.content_region.size == (31, 7)
-        rich_style = rendered.get_style_at_offset(app.console, 0)
-        assert rich_style.color.triplet == style.foreground
-        assert rich_style.bgcolor.triplet == style.background
-        assert rich_style.bold and rich_style.italic and rich_style.underline
-
-
-def test_snapshot_text_preserves_all_terminal_style_flags():
-    style = TerminalStyle(
-        faint=True,
-        blink=True,
-        reverse=True,
-        conceal=True,
-        strike=True,
-        overline=True,
-    )
-    rendered = snapshot_text(snapshot("term0000", "x", style=style))
-    rich_style = rendered.spans[0].style
-
-    assert rich_style.dim and rich_style.blink and rich_style.reverse
-    assert rich_style.conceal and rich_style.strike and rich_style.overline
-
-
-def test_snapshot_text_preserves_ghostty_grid_width_for_joined_emoji():
-    rendered = snapshot_text(
-        TerminalRenderSnapshot(
-            term_id="ghost000",
-            spans=(TerminalSpan("👩\u200d💻👍🏽", cells=8),),
-            rows=1,
-            cols=8,
-            screen=True,
-        )
-    )
-
-    assert rendered.plain.startswith("👩\u200d💻👍🏽")
-    assert cell_len(rendered.plain) == 8
-
-
-async def test_terminal_view_is_view_only_and_refreshes_live(tmp_path):
-    manager = SnapshotManager({"process0": snapshot("process0", "first")})
-    app = UrsaTextualApp(FakeHITL(tmp_path))
-
-    async with app.run_test(size=(70, 22)) as pilot:
-        app.push_screen(
-            TermsScreen([terminal_info("process0", 1)], manager=manager)
-        )
-        await pilot.pause()
-        view = app.screen.query_one(TerminalView)
-        assert not view.can_focus
-        assert str(view.content) == "first"
-
-        manager.snapshots["process0"] = snapshot("process0", "second")
-        await asyncio.sleep(view.refresh_interval + 0.05)
-        await pilot.pause()
-        assert str(view.content) == "second"
-        assert manager.calls.count("process0") >= 2
-
-        prompt_text = app.query_one(PromptArea).text
-        await pilot.press("x", "enter")
-        assert app.screen.query_one(TerminalView) is view
-        assert app.query_one(PromptArea).text == prompt_text
-
-
-async def test_slow_snapshot_is_not_repeatedly_cancelled_by_refresh_timer(
-    tmp_path,
-):
-    release = asyncio.Event()
-    manager = SlowSnapshotManager(
-        {"process0": snapshot("process0", "eventual output")}, release
-    )
-    app = UrsaTextualApp(FakeHITL(tmp_path))
-
-    async with app.run_test(size=(70, 22)) as pilot:
-        app.push_screen(
-            TermsScreen([terminal_info("process0", 1)], manager=manager)
-        )
-        await pilot.pause()
-        view = app.screen.query_one(TerminalView)
-
-        await asyncio.sleep(view.refresh_interval * 2.5)
-        assert manager.calls == ["process0"]
-        release.set()
-        await pilot.pause()
-        assert str(view.content) == "eventual output"
-
-
-async def test_removed_terminal_and_modal_cleanup_are_safe(tmp_path):
-    manager = SnapshotManager({"process0": snapshot("process0", "running")})
-    app = UrsaTextualApp(FakeHITL(tmp_path))
-
-    async with app.run_test(size=(70, 22)) as pilot:
-        app.push_screen(
-            TermsScreen([terminal_info("process0", 1)], manager=manager)
-        )
-        await pilot.pause()
-        view = app.screen.query_one(TerminalView)
-        timer = view._refresh_timer
-        assert timer is not None and timer._active
-
-        manager.snapshots.clear()
-        view.request_snapshot()
-        await pilot.pause()
-        assert str(view.content) == "Terminal session no longer exists."
-
-        await pilot.press("escape")
-        await pilot.pause()
-        assert view._refresh_timer is None
-        calls_after_close = len(manager.calls)
-        await asyncio.sleep(view.refresh_interval + 0.05)
-        await pilot.pause()
-        assert len(manager.calls) == calls_after_close
-
-
-async def test_slash_terms_opens_modal_and_restores_prompt_focus(
+async def test_slash_terms_shows_only_selected_live_screen(
     tmp_path, monkeypatch
 ):
-    import ursa.tools.terminal as terminal_module
-
-    info = terminal_info("process0", 1)
-    manager = SnapshotManager({"process0": snapshot("process0", "output")})
-    manager.terminals = lambda: (info,)  # type: ignore[attr-defined]
-    monkeypatch.setattr(terminal_module, "term_manager", manager)
+    terminals = Terminals(first="first frame", newest="\x1b[7mselected\x1b[0m")
+    monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
     app = UrsaTextualApp(FakeHITL(tmp_path))
 
-    async with app.run_test(size=(80, 24)) as pilot:
+    async with app.run_test() as pilot:
         await pilot.press("/", "t", "e", "r", "m", "s", "enter")
-        await pilot.pause()
-        assert isinstance(app.screen, TermsScreen)
-        assert str(app.screen.query_one(TerminalView).content) == "output"
+        screen = await await_screen(pilot, TermsScreen)
+        picker = screen.query_one(OptionList)
+        pane = screen.query_one("#terminal-screen", Static)
+        await eventually(pilot, lambda: str(pane.content) == "selected")
+        assert isinstance(pane.content, Text)
+        assert pane.content.get_style_at_offset(app.console, 0).reverse
+        assert set(terminals.calls) == {"newest"}
 
-        await pilot.press("q")
-        await pilot.pause()
+        picker.focus()
+        await pilot.press("up")
+        await eventually(pilot, lambda: str(pane.content) == "first frame")
+        previous_calls = len(terminals.calls)
+        terminals.screens["first"] = "new frame"
+        await eventually(pilot, lambda: str(pane.content) == "new frame")
+        assert set(terminals.calls[previous_calls:]) == {"first"}
+
+        await pilot.press("escape")
         assert app.focused is app.query_one(PromptArea)
+        closed_calls = len(terminals.calls)
+        await pilot.pause(0.3)
+        assert len(terminals.calls) == closed_calls
 
 
-async def test_terms_screen_refreshes_tabs_when_sessions_change(tmp_path):
-    info1 = terminal_info("process0", 1)
-    info2 = terminal_info("process1", 2)
-    infos = [info1]
-    manager = SnapshotManager({
-        "process0": snapshot("process0", "zero"),
-        "process1": snapshot("process1", "one"),
-    })
-    manager.terminals = lambda: tuple(infos)  # type: ignore[attr-defined]
+async def test_picker_handles_sessions_appearing_and_disappearing(tmp_path):
+    terminals = Terminals()
     app = UrsaTextualApp(FakeHITL(tmp_path))
+    async with app.run_test() as pilot:
+        await app.push_screen(TermsScreen(terminals))
+        picker = app.screen.query_one(OptionList)
+        pane = app.screen.query_one("#terminal-screen", Static)
+        assert str(pane.content) == "No managed terminal sessions."
 
+        terminals.screens["first"] = "First"
+        await eventually(pilot, lambda: str(pane.content) == "First")
+        terminals.screens["second"] = "Second"
+        await eventually(pilot, lambda: picker.option_count == 2)
+        assert picker.highlighted_option.id == "first"
+
+        del terminals.screens["first"]
+        await eventually(pilot, lambda: str(pane.content) == "Second")
+        terminals.screens.clear()
+        await eventually(pilot, lambda: picker.option_count == 0)
+        assert str(pane.content) == "No managed terminal sessions."
+
+
+async def test_live_pane_follows_bottom_until_user_scrolls_up(tmp_path):
+    rows = "\n".join(f"line {n}" for n in range(60))
+    terminals = Terminals(first=rows, second=rows)
+    app = UrsaTextualApp(FakeHITL(tmp_path))
     async with app.run_test(size=(80, 24)) as pilot:
-        app.push_screen(
-            TermsScreen(infos, manager=manager, refresh_interval=0.05)
-        )
-        await pilot.pause()
-        tabs = list(app.screen.query(Tab))
-        assert [str(tab.label) for tab in tabs] == ["process0"]
-
-        infos.append(info2)
-        await asyncio.sleep(0.08)
-        await pilot.pause()
-        tabs = list(app.screen.query(Tab))
-        assert [str(tab.label) for tab in tabs] == ["process0", "process1"]
-        assert app.screen.query_one("#terminal-tabs", TabbedContent).active == (
-            "terminal-tab-process1"
+        await app.push_screen(TermsScreen(terminals))
+        pane = app.screen.query_one("#terminal-screen", Static)
+        viewport = app.screen.query_one(
+            "#terminal-viewport", ScrollableContainer
         )
 
-        infos.pop(0)
-        await asyncio.sleep(0.08)
-        await pilot.pause()
-        tabs = list(app.screen.query(Tab))
-        assert [str(tab.label) for tab in tabs] == ["process1"]
-        assert app.screen.query_one("#terminal-tabs", TabbedContent).active == (
-            "terminal-tab-process1"
+        def at_bottom():
+            return viewport.max_scroll_y > 0 and viewport.is_vertical_scroll_end
+
+        await eventually(pilot, at_bottom)
+        old_end = viewport.max_scroll_y
+        terminals.screens["second"] += "\nanother line"
+        await eventually(
+            pilot, lambda: viewport.max_scroll_y > old_end and at_bottom()
         )
 
-        infos.clear()
-        await asyncio.sleep(0.08)
+        viewport.focus()
+        await pilot.press("home")
+        await eventually(pilot, lambda: viewport.scroll_y == 0)
+        terminals.screens["second"] += "\nwhile reading"
+        await eventually(
+            pilot, lambda: str(pane.content).endswith("while reading")
+        )
+        assert viewport.scroll_y == 0
+
+        await pilot.press("end")
+        await eventually(pilot, at_bottom)
+        old_end = viewport.max_scroll_y
+        terminals.screens["second"] += "\nback to live"
+        await eventually(
+            pilot, lambda: viewport.max_scroll_y > old_end and at_bottom()
+        )
+
+        await pilot.press("home")
+        await eventually(pilot, lambda: viewport.scroll_y == 0)
+        app.screen.query_one(OptionList).focus()
+        await pilot.press("up")
+        await eventually(
+            pilot, lambda: str(pane.content) == rows and at_bottom()
+        )
+
+
+async def test_requested_session_is_selected_immediately(tmp_path, monkeypatch):
+    terminals = Terminals(older="Older", newest="Newest")
+    monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
+    app = UrsaTextualApp(FakeHITL(tmp_path))
+    async with app.run_test() as pilot:
+        chat = app.screen
+        await app._open_terms("older")
+        picker = app.screen.query_one(OptionList)
+        assert picker.highlighted_option.id == "older"
+        pane = app.screen.query_one("#terminal-screen", Static)
+        await eventually(pilot, lambda: str(pane.content) == "Older")
+        del terminals.screens["older"]
+        await eventually(pilot, lambda: app.screen is chat)
+        assert set(terminals.calls) == {"older"}
+
+
+async def test_stale_session_returns_to_chat(tmp_path, monkeypatch):
+    terminals = Terminals(unrelated="Other")
+    monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
+    app = UrsaTextualApp(FakeHITL(tmp_path))
+    async with app.run_test() as pilot:
+        messages = []
+        monkeypatch.setattr(
+            app, "notify", lambda text, **kwargs: messages.append(text)
+        )
+        chat = app.screen
+        await app._open_terms("missing")
+        await eventually(pilot, lambda: app.screen is chat)
+        assert messages == ["Terminal missing is closed."]
+        assert not terminals.calls
+
+
+async def test_slow_read_ends_when_browser_closes(tmp_path):
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    class SlowTerminal(Terminals):
+        async def styled_screen(self, term_id: str):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+    app = UrsaTextualApp(FakeHITL(tmp_path))
+    async with app.run_test() as pilot:
+        await app.push_screen(TermsScreen(SlowTerminal(term="")))
+        await eventually(pilot, started.is_set)
+        await pilot.press("q")
+        await eventually(pilot, stopped.is_set)
+
+
+async def test_term_card_click_opens_its_session(tmp_path, monkeypatch):
+    terminals = Terminals(aaaa1111="first frame", bbbb2222="newest frame")
+    monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
+    app = UrsaTextualApp(FakeHITL(tmp_path))
+    async with app.run_test(size=(100, 32)) as pilot:
+        turn = Turn("run a terminal", tmp_path)
+        await app.query_one("#conversation", VerticalScroll).mount(turn)
+        handler = TextualEventHandler(app, turn)
+        await handler.on_tool_start(
+            {"name": "term"}, "", run_id="launch", inputs={"cmd": "top"}
+        )
+        await handler.on_tool_end({"term_id": "aaaa1111"}, run_id="launch")
+        card = turn.query_one(TermCard)
+        turn.set_card_details_expanded(True)
         await pilot.pause()
-        tabs = list(app.screen.query(Tab))
-        assert [str(tab.label) for tab in tabs] == ["process1"]
+        hint = card.query_one(".event-expand-hint", Static)
+        assert str(hint.content) == "Click to view"
+        assert not card.expanded
+        assert not terminals.calls
+        await pilot.click(hint, offset=(1, 0))
+        screen = await await_screen(pilot, TermsScreen)
+        pane = screen.query_one("#terminal-screen", Static)
+        await eventually(pilot, lambda: str(pane.content) == "first frame")
+        assert screen.query_one(OptionList).highlighted_option.id == "aaaa1111"
+        assert set(terminals.calls) == {"aaaa1111"}
+        await pilot.press("escape")
+        assert app.focused is app.query_one(PromptArea)

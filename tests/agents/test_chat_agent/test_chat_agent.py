@@ -1,14 +1,12 @@
+import asyncio
+import json
 from types import SimpleNamespace
 
+import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
 from ursa.agents.chat_agent import ChatAgent
-from ursa.tools.terminal import (
-    TerminalRenderSnapshot,
-    TerminalSpan,
-    TerminalStyle,
-)
 
 
 async def test_chat_agent_appends_ai_response(chat_model, tmpdir):
@@ -39,159 +37,165 @@ class _TermCallingModel(GenericFakeChatModel):
         return self
 
 
-async def test_chat_agent_dispatches_async_term_safety_check(
+@pytest.mark.parametrize("screen", [True, False], ids=["ghostty", "process"])
+def test_chat_agent_registers_supported_terminal_tools(
+    monkeypatch, tmp_path, screen
+):
+    monkeypatch.setattr(
+        "ursa.tools.term_tool.term_manager.supports_screen", lambda: screen
+    )
+    agent = ChatAgent(
+        llm=_TermCallingModel(messages=iter([])), workspace=tmp_path
+    )
+    expected = {"term", "term_read", "term_send", "term_close"}
+    if screen:
+        expected.update(["term_click", "term_scroll", "term_resize"])
+    assert {name for name in agent.tools if name.startswith("term")} == expected
+
+
+async def test_chat_agent_dispatches_and_reads_detached_terminal(
     monkeypatch, tmp_path
 ):
-    """A start-session request reaches ``term`` through the async ToolNode."""
-    messages = iter([
-        AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "name": "term",
-                    "args": {"cmd": "python", "session": True},
-                    "id": "start-python",
-                    "type": "tool_call",
-                }
+    calls = [
+        ("term", {"cmd": "interactive"}, "launch"),
+        ("term_read", {"term_id": "PyTerm01", "until": "ready"}, "read"),
+        ("term_read", {"term_id": "Missing1"}, "stale"),
+    ]
+    model = _TermCallingModel(
+        messages=iter([
+            *[
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": tool,
+                            "args": args,
+                            "id": call_id,
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+                for tool, args, call_id in calls
             ],
-        ),
-        AIMessage(content="Python terminal started."),
-    ])
-    model = _TermCallingModel(messages=messages)
-    safety_awaited = False
+            AIMessage(content="Terminal inspected."),
+        ])
+    )
 
     async def assess_safety(command, runtime):
-        nonlocal safety_awaited
-        safety_awaited = True
-        return SimpleNamespace(is_safe=True, reason="test")
-
-    class Manager:
-        def supports_screen(self):
-            return False
-
-        async def create(self, cmd, **kwargs):
-            assert cmd == "python"
-            return SimpleNamespace(term_id="PyTerm01")
-
-    monkeypatch.setattr(
-        "ursa.tools.term_tool.assess_command_safety", assess_safety
-    )
-    monkeypatch.setattr("ursa.tools.term_tool.term_manager", Manager())
-    agent = ChatAgent(llm=model, workspace=tmp_path)
-
-    result = await agent.ainvoke({
-        "messages": [HumanMessage(content="Start a python terminal session")],
-        "thread_id": agent.thread_id,
-    })
-
-    assert safety_awaited is True
-    tool_messages = [
-        message for message in result["messages"] if message.type == "tool"
-    ]
-    assert len(tool_messages) == 1
-    assert tool_messages[0].content == "Terminal ID: PyTerm01"
-    assert result["messages"][-1].content == "Python terminal started."
-
-
-async def test_chat_agent_receives_terminal_screenshot_image(
-    monkeypatch, tmp_path
-):
-    """ToolNode injects runtime and preserves model-visible image content."""
-    messages = iter([
-        AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "name": "term_screenshot",
-                    "args": {"term_id": "ShotTerm"},
-                    "id": "capture-terminal",
-                    "type": "tool_call",
-                }
-            ],
-        ),
-        AIMessage(content="I can see the attached terminal screenshot."),
-    ])
-    model = _TermCallingModel(messages=messages)
-    snapshot = TerminalRenderSnapshot(
-        term_id="ShotTerm",
-        spans=(
-            TerminalSpan(
-                "UNIQUE_MARKER",
-                TerminalStyle(foreground=(255, 0, 0), bold=True),
-            ),
-        ),
-        rows=4,
-        cols=20,
-        screen=True,
-    )
+        assert "interactive" in command
+        return SimpleNamespace(is_safe=True)
 
     class Manager:
         def supports_screen(self):
             return True
 
-        async def render_snapshot(self, term_id):
-            assert term_id == "ShotTerm"
-            return snapshot
+        async def create(self, cmd, *, cwd):
+            assert cmd == "interactive"
+            assert cwd == tmp_path
+            return SimpleNamespace(term_id="PyTerm01")
 
+        async def wait(self, term_id):
+            await asyncio.Future()
+
+        async def read(self, term_id, *, until, **kwargs):
+            if term_id == "Missing1":
+                raise KeyError(term_id)
+            assert term_id == "PyTerm01" and until == "ready"
+            return {"text": "ready", "reason": "matched"}
+
+    monkeypatch.setattr(
+        "ursa.tools.term_tool.assess_command_safety", assess_safety
+    )
+    monkeypatch.setattr("ursa.tools.term_tool.TERM_TIMEOUT", 0.01)
     monkeypatch.setattr("ursa.tools.term_tool.term_manager", Manager())
     agent = ChatAgent(llm=model, workspace=tmp_path)
-
     result = await agent.ainvoke({
-        "messages": [HumanMessage(content="Capture the terminal")],
+        "messages": [
+            HumanMessage(content="Open the terminal and check its prompt.")
+        ],
         "thread_id": agent.thread_id,
     })
-
-    tool_message = next(
-        message for message in result["messages"] if message.type == "tool"
+    launched, read, stale = [
+        msg for msg in result["messages"] if msg.type == "tool"
+    ]
+    assert (
+        json.loads(launched.content)
+        == launched.artifact
+        == {"term_id": "PyTerm01"}
     )
-    assert tool_message.content[0]["type"] == "text"
-    assert tool_message.content[0]["text"] == "Screenshot attached."
-    assert tool_message.content[1]["type"] == "image"
-    assert tool_message.content[1]["mime_type"] == "image/png"
-    assert not list(tmp_path.glob("term-*.png"))
+    assert json.loads(read.content) == {"text": "ready", "reason": "matched"}
+    assert (
+        stale.status == "error"
+        and "Unknown terminal ID 'Missing1'" in stale.content
+    )
+    assert result["messages"][-1].content == "Terminal inspected."
 
 
-async def test_chat_agent_recovers_from_unknown_terminal_id(
+async def test_sync_stream_opens_terminal_and_sync_input_works_inside_caller_loop(
     monkeypatch, tmp_path
 ):
-    """A stale terminal ID becomes a ToolMessage and the graph continues."""
-    messages = iter([
-        AIMessage(
-            content="",
-            tool_calls=[
-                {
-                    "name": "term_read",
-                    "args": {"term_id": "Missing1"},
-                    "id": "read-missing-terminal",
-                    "type": "tool_call",
-                }
-            ],
-        ),
-        AIMessage(content="That terminal no longer exists."),
-    ])
-    model = _TermCallingModel(messages=messages)
+    from ursa.tools.term_tool import term_close, term_read, term_send
 
-    class Manager:
-        def supports_screen(self):
-            return False
+    safety_prompts = []
 
-        async def read(self, term_id, **kwargs):
-            raise KeyError(term_id)
+    class Model(_TermCallingModel):
+        def with_structured_output(self, schema, **kwargs):
+            def invoke(prompt):
+                safety_prompts.append(prompt)
+                return {"is_safe": True, "reason": "test"}
 
-    monkeypatch.setattr("ursa.tools.term_tool.term_manager", Manager())
-    agent = ChatAgent(llm=model, workspace=tmp_path)
+            return SimpleNamespace(invoke=invoke)
 
-    result = await agent.ainvoke({
-        "messages": [HumanMessage(content="Read terminal Missing1")],
-        "thread_id": agent.thread_id,
-    })
-
-    tool_messages = [
-        message for message in result["messages"] if message.type == "tool"
-    ]
-    assert len(tool_messages) == 1
-    assert tool_messages[0].status == "error"
-    assert tool_messages[0].content == (
-        "Unknown terminal ID 'Missing1'. Use an ID returned by the term tool."
+    monkeypatch.setenv("URSA_TERM_BACKEND", "process")
+    monkeypatch.setenv("URSA_SAFETY_LEVEL", "default")
+    (tmp_path / "prompt.py").write_text("print('ANSWER=' + input('Ready? '))\n")
+    model = Model(
+        messages=iter([
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "term",
+                        "args": {"cmd": "python -u prompt.py"},
+                        "type": "tool_call",
+                        "id": "launch",
+                    }
+                ],
+            ),
+            AIMessage(content="Started."),
+        ])
     )
-    assert result["messages"][-1].content == "That terminal no longer exists."
+    agent = ChatAgent(llm=model, workspace=tmp_path)
+    agent.storage.put(("workspace", "safe_codes"), "sync-chat-test", {})
+    with monkeypatch.context() as launch_settings:
+        launch_settings.setattr("ursa.tools.term_tool.TERM_TIMEOUT", 0.05)
+        updates = list(
+            agent.stream({
+                "messages": [HumanMessage(content="Start the prompt.")],
+                "thread_id": agent.thread_id,
+            })
+        )
+    tool_update = next(
+        update["tool_node"] for update in updates if "tool_node" in update
+    )
+    launch = tool_update["messages"][0]
+    args = launch.artifact
+    assert args == json.loads(launch.content) and "term_id" in args
+    try:
+        assert any("sync-chat-test" in prompt for prompt in safety_prompts)
+        assert (
+            term_read.invoke({**args, "until": "Ready?", "timeout": 5})[
+                "reason"
+            ]
+            == "matched"
+        )
+        term_send.invoke({**args, "text": "yes"})
+        term_send.invoke({**args, "key": "enter"})
+        assert (
+            "ANSWER=yes"
+            in term_read.invoke({**args, "until": "ANSWER=yes", "timeout": 5})[
+                "text"
+            ]
+        )
+    finally:
+        term_close.invoke(args)

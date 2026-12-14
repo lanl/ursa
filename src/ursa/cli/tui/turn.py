@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from time import monotonic
 from typing import Any
 
+from langchain_core.messages import ToolMessage
 from textual.app import ComposeResult
 from textual.containers import Vertical
 from textual.widgets import Static
@@ -25,7 +27,6 @@ from ursa.cli.tui.event_cards import (
     TermCard,
     ToolCallCard,
 )
-from ursa.cli.tui.event_cards.term import terminal_id
 from ursa.cli.tui.helpers import (
     AGENT_LABELS,
     FILE_TOOLS,
@@ -48,7 +49,6 @@ class Turn(Static):
         self._commands_by_tool_call_id: dict[str, RunCommandCard] = {}
         self._commands_overlapped = False
         self._tool_calls_by_id: dict[str, ToolCallCard] = {}
-        self._terms_by_id: dict[str, TermCard] = {}
         self._edits_by_id: dict[str, EditCard] = {}
         self._summary_count = 0
         self._summary_cards: dict[str, EventCard] = {}
@@ -109,8 +109,16 @@ class Turn(Static):
         if tool == "run_command":
             await self._run_command_event(payload)
             return
-        if tool == "term" or tool.startswith("term_"):
-            await self._term_event(payload)
+        if tool in {
+            "term",
+            "term_read",
+            "term_send",
+            "term_click",
+            "term_scroll",
+            "term_resize",
+            "term_close",
+        }:
+            await self._term_event(tool, payload)
             return
         artifacts = event_artifacts(payload)
         if artifacts:
@@ -199,16 +207,10 @@ class Turn(Static):
                 return
             summary_kind = f"files:{operation}"
             self._prepare_summary(summary_kind)
-            card = (
-                self._summary_cards.get(summary_kind)
-                if self._can_reuse_summary(summary_kind)
-                and isinstance(
-                    self._summary_cards.get(summary_kind),
-                    FileActivityCard,
-                )
-                else None
-            )
-            if card is None:
+            card = self._summary_cards.get(summary_kind)
+            if not isinstance(
+                card, FileActivityCard
+            ) or not self._can_reuse_summary(summary_kind):
                 key = self._next_summary_key("files")
                 card = FileActivityCard(key)
                 await self._replace_or_mount(key, card)
@@ -316,30 +318,39 @@ class Turn(Static):
         if phase in {"end", "error"}:
             card.update_event(payload)
 
-    async def _term_event(self, payload: Mapping[str, Any]) -> None:
-        """Route terminal events by concrete session id only."""
-        tool = str(payload.get("tool") or "term")
-        run_id = str(payload.get("_run_id") or "")
-        result = payload.get("tool_message", payload.get("result"))
-        result_id = terminal_id(result)
-        term_id = terminal_id(payload) or result_id
-
-        if term_id is None:
+    async def _term_event(self, tool: str, payload: Mapping[str, Any]) -> None:
+        if tool == "term":
+            # Foreground stdout can contain anything, even a JSON session handle.
+            message = payload.get("tool_message")
+            handle = (
+                message.artifact
+                if isinstance(message, ToolMessage)
+                else payload.get("result")
+            )
+            term_id = (
+                handle.get("term_id") if isinstance(handle, Mapping) else None
+            )
+        else:
+            term_id = payload.get("term_id")
+        if not isinstance(term_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9]{8}", term_id
+        ):
             await self._default_tool_event(payload)
             return
 
-        card = self._terms_by_id.get(term_id)
-        if card is None:
-            pending = self._tool_calls_by_id.get(run_id) if run_id else None
-            key = (
-                pending.key
-                if pending is not None and pending.tool == "term"
-                else self._next_summary_key("term")
-            )
-            card = TermCard(key, term_id)
-            await self._replace_or_mount(key, card)
-            self._terms_by_id[term_id] = card
+        pending = (
+            self._tool_calls_by_id.pop(str(payload.get("_run_id")), None)
+            if tool == "term"
+            else None
+        )
+        card = self.cards.get(f"term:{term_id}")
+        if not isinstance(card, TermCard):
+            card = TermCard(term_id)
+            await self._replace_or_mount(card.key, card, before=pending)
         card.record_call(tool, payload)
+        if pending is not None:
+            del self.cards[pending.key]
+            await pending.remove()
 
     def _latest_file_card(
         self, operation: str, path: str
@@ -475,7 +486,9 @@ class Turn(Static):
             tokens=self.token_usage,
         )
 
-    async def _replace_or_mount(self, key: str, card: EventCard) -> None:
+    async def _replace_or_mount(
+        self, key: str, card: EventCard, *, before: EventCard | None = None
+    ) -> None:
         previous = self.cards.get(key)
         if previous is not None:
             await previous.remove()
@@ -484,7 +497,7 @@ class Turn(Static):
         events.add_class("has-events")
         events.remove_class("hidden")
         self.query_one(ActivityIndicator).remove_class("activity-after-user")
-        await events.mount(card)
+        await events.mount(card, before=before)
         if self.card_details_expanded:
             card.set_expanded(True)
 

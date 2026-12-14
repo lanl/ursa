@@ -5,7 +5,7 @@ import subprocess
 from pathlib import Path
 
 from langchain.tools import ToolRuntime
-from langchain_core.tools import tool
+from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from ursa.agents.base import AgentContext
@@ -22,7 +22,7 @@ from ursa.sandbox import (
 )
 from ursa.util.events import ToolEvents
 from ursa.util.rendering import event_artifact
-from ursa.util.structured_output import ainvoke_structured
+from ursa.util.structured_output import ainvoke_structured, invoke_structured
 from ursa.util.types import (
     AsciiValidationError,
     ascii_validation_message,
@@ -35,48 +35,93 @@ class SafetyAssessment(BaseModel):
     reason: str = Field(description="Brief reason for the safety decision.")
 
 
-async def assess_command_safety(
-    query: str, runtime: ToolRuntime[AgentContext]
-) -> SafetyAssessment:
-    """Apply URSA's configured command safety policy to *query*."""
-    if runtime.store is not None:
-        search_results = await runtime.store.asearch(
-            ("workspace", "file_edit"), limit=1000
-        )
-        edited_files = [item.key for item in search_results]
-        search_results = await runtime.store.asearch(
-            ("workspace", "safe_codes"), limit=1000
-        )
-        safe_codes = [item.key for item in search_results]
-    else:
-        edited_files = []
-        safe_codes = []
+_SAFETY_NAMESPACES = (("workspace", "file_edit"), ("workspace", "safe_codes"))
 
-    prompt_level = os.getenv("URSA_SAFETY_LEVEL", "default")
-    if prompt_level.lower() in {"yolo", "none"}:
+
+def _bypass_assessment(level: str) -> SafetyAssessment | None:
+    if level.lower() in {"yolo", "none"}:
         return SafetyAssessment(
-            is_safe=True, reason=f"User set safety level to {prompt_level}"
+            is_safe=True, reason=f"User set safety level to {level}"
         )
-    return await ainvoke_structured(
+    return None
+
+
+def _review_command(invoke, query, runtime, level, workspace_entries):
+    edited_files, safe_codes = workspace_entries
+    prompt = get_safety_prompt(
+        query,
+        [item.key for item in safe_codes],
+        [item.key for item in edited_files],
+        prompt_level=level,
+    )
+    return invoke(
         runtime.context.llm,
         SafetyAssessment,
-        get_safety_prompt(
-            query, safe_codes, edited_files, prompt_level=prompt_level
-        ),
+        prompt,
         context="command safety assessment",
-        fallback=SafetyAssessment(
-            is_safe=False,
-            reason=(
-                "Could not parse command safety assessment from the model. "
-                "Command blocked."
-            ),
-        ),
+        fallback={
+            "is_safe": False,
+            "reason": "Could not parse command safety assessment from the model. Command blocked.",
+        },
         repair=1,
     )
 
 
-@tool
-async def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
+def assess_command_safety_sync(
+    query: str, runtime: ToolRuntime[AgentContext], *, level: str | None = None
+) -> SafetyAssessment:
+    """Assess a command using the synchronous store and model of a sync graph."""
+    if level is None:
+        level = os.getenv("URSA_SAFETY_LEVEL", "default")
+    if decision := _bypass_assessment(level):
+        return decision
+    store = runtime.store
+    entries = (
+        [store.search(ns, limit=1000) for ns in _SAFETY_NAMESPACES]
+        if store is not None
+        else ([], [])
+    )
+    return _review_command(invoke_structured, query, runtime, level, entries)
+
+
+async def assess_command_safety(
+    query: str, runtime: ToolRuntime[AgentContext], *, level: str | None = None
+) -> SafetyAssessment:
+    """Assess a command using the active asynchronous store and model."""
+    if level is None:
+        level = os.getenv("URSA_SAFETY_LEVEL", "default")
+    if decision := _bypass_assessment(level):
+        return decision
+    store = runtime.store
+    entries = (
+        [await store.asearch(ns, limit=1000) for ns in _SAFETY_NAMESPACES]
+        if store is not None
+        else ([], [])
+    )
+    return await _review_command(
+        ainvoke_structured, query, runtime, level, entries
+    )
+
+
+def _command_settings(query: str) -> tuple[str, int] | str:
+    """Return the normalized query and timeout, or a validation message."""
+    try:
+        query = validate_ascii(query) or ""
+    except AsciiValidationError as exc:
+        return ascii_validation_message("query", exc)
+    try:
+        timeout = int(os.getenv("URSA_COMMAND_TIMEOUT_SECONDS", "600000"))
+        if timeout <= 0:
+            raise ValueError
+    except ValueError:
+        return (
+            "Invalid URSA_COMMAND_TIMEOUT_SECONDS: expected a positive integer "
+            "number of seconds. Command was not executed."
+        )
+    return query, timeout
+
+
+def _run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     """Execute a shell command in the workspace and return its combined output.
 
     Runs the specified command using subprocess.run in the given workspace
@@ -94,24 +139,43 @@ async def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
         A formatted string with "STDOUT:" followed by the truncated stdout and
         "STDERR:" followed by the truncated stderr.
     """
-    try:
-        query = validate_ascii(query)
-    except AsciiValidationError as exc:
-        return ascii_validation_message("query", exc)
-    try:
-        timeout = int(os.getenv("URSA_COMMAND_TIMEOUT_SECONDS", "600000"))
-        if timeout <= 0:
-            raise ValueError
-    except ValueError:
-        return (
-            "Invalid URSA_COMMAND_TIMEOUT_SECONDS: expected a positive integer "
-            "number of seconds. Command was not executed."
-        )
-    prompt_level = os.getenv("URSA_SAFETY_LEVEL", "default")
+    settings = _command_settings(query)
+    if isinstance(settings, str):
+        return settings
+    query, timeout = settings
+    level = os.getenv("URSA_SAFETY_LEVEL", "default")
+    result = assess_command_safety_sync(query, runtime, level=level)
+    return _execute_command(query, runtime, timeout, level, result)
+
+
+async def _arun_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
+    settings = _command_settings(query)
+    if isinstance(settings, str):
+        return settings
+    query, timeout = settings
+    level = os.getenv("URSA_SAFETY_LEVEL", "default")
+    result = await assess_command_safety(query, runtime, level=level)
+    return await asyncio.to_thread(
+        _execute_command, query, runtime, timeout, level, result
+    )
+
+
+run_command = StructuredTool.from_function(
+    func=_run_command,
+    coroutine=_arun_command,
+    name="run_command",
+)
+
+
+def _execute_command(
+    query: str,
+    runtime: ToolRuntime[AgentContext],
+    timeout: int,
+    prompt_level: str,
+    safety_result: SafetyAssessment,
+) -> str:
     workspace_dir = Path(runtime.context.workspace)
     events = ToolEvents.from_runtime("run_command", runtime)
-    safety_result = await assess_command_safety(query, runtime)
-
     if not safety_result.is_safe:
         tool_response = f"[UNSAFE] That command `{query}` was deemed unsafe and cannot be run.\nFor reason: {safety_result.reason}"
         events.emit(
@@ -178,13 +242,13 @@ async def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
                         + _disable_sbx_suggestion
                     )
 
-            if not await asyncio.to_thread(sbx.is_working):
+            if not sbx.is_working():
                 raise SandboxError(
                     f"Could not start sandbox: {sbx.backend}. "
                     + _disable_sbx_suggestion
                 )
 
-            result = await asyncio.to_thread(sbx.execute, query)
+            result = sbx.execute(query)
             stdout, stderr = result.stdout, result.stderr
             stdout = stdout.encode("utf-8", errors="ignore").decode("utf-8")
             stderr = stderr.encode("utf-8", errors="ignore").decode("utf-8")

@@ -1,0 +1,97 @@
+import asyncio
+from typing import cast
+
+import pytest
+from langchain_core.messages import ToolMessage
+from textual.containers import VerticalScroll
+
+from tests.cli._app_fakes import FakeHITL
+from ursa.cli.runtime import HITL
+from ursa.cli.tui.app import UrsaTextualApp
+from ursa.cli.tui.event_cards import TermCard, ToolCallCard
+from ursa.cli.tui.event_handler import TextualEventHandler
+from ursa.cli.tui.turn import Turn
+
+
+@pytest.fixture
+def app(tmp_path):
+    return UrsaTextualApp(cast(HITL, FakeHITL(tmp_path)))
+
+
+async def test_interleaved_tools_group_by_session_within_each_turn(
+    app, tmp_path
+):
+    async with app.run_test():
+        conversation = app.query_one("#conversation", VerticalScroll)
+        turn = Turn("run and inspect", tmp_path)
+        await conversation.mount(turn)
+        handler = TextualEventHandler(app, turn)
+        first, second = "aaaa1111", "bbbb2222"
+        await handler.on_tool_start(
+            {"name": "term"}, "", run_id="launch", inputs={"cmd": "top"}
+        )
+        await asyncio.gather(
+            *(
+                handler.on_tool_start(
+                    {"name": tool},
+                    "",
+                    run_id=run_id,
+                    inputs={"term_id": term_id},
+                )
+                for tool, run_id, term_id in [
+                    ("term_read", "read", first),
+                    ("term_send", "send", first),
+                    ("term_read", "other", second),
+                ]
+            )
+        )
+        # The launch resolves after another callback already created its card.
+        await handler.on_tool_end(
+            ToolMessage(
+                content='{"term_id": "aaaa1111"}',
+                artifact={"term_id": first},
+                tool_call_id="launch",
+            ),
+            run_id="launch",
+        )
+        await handler.on_tool_end({"text": "ready"}, run_id="read")
+        await handler.on_tool_error(ValueError("input failed"), run_id="send")
+        await handler.on_tool_end({"text": "other"}, run_id="other")
+
+        card = turn.cards[f"term:{first}"]
+        other = turn.cards[f"term:{second}"]
+        assert isinstance(card, TermCard) and isinstance(other, TermCard)
+        assert (card.call_count, other.call_count) == (3, 1)
+        assert card.command == "top"
+        assert card.error_count == 1
+        assert len(turn.cards) == len(turn.query(TermCard)) == 2
+        assert not turn.query(ToolCallCard)
+
+        next_turn = Turn("inspect again", tmp_path)
+        await conversation.mount(next_turn)
+        next_handler = TextualEventHandler(app, next_turn)
+        await next_handler.on_tool_start(
+            {"name": "term_read"}, "", run_id="again", inputs={"term_id": first}
+        )
+        await next_handler.on_tool_end({"text": "updated"}, run_id="again")
+        assert next_turn.query_one(TermCard).call_count == 1
+        assert card.call_count == 3
+
+
+async def test_session_shaped_stdout_stays_in_ordinary_tool_card(app, tmp_path):
+    async with app.run_test():
+        turn = Turn("print JSON", tmp_path)
+        await app.query_one("#conversation", VerticalScroll).mount(turn)
+        handler = TextualEventHandler(app, turn)
+        stdout = '{"term_id": "abcd1234"}'
+        await handler.on_tool_start(
+            {"name": "term"},
+            "",
+            run_id="print",
+            inputs={"cmd": "cat data.json"},
+        )
+        await handler.on_tool_end(
+            ToolMessage(content=stdout, tool_call_id="print"), run_id="print"
+        )
+        assert not turn.query(TermCard)
+        assert turn.query_one(ToolCallCard).output == stdout

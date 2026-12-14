@@ -27,6 +27,7 @@ from ursa.cli.config import config_file_value, mcp_server_values
 from ursa.cli.one_shot import run_once as run_textual_once  # noqa: F401
 from ursa.cli.runtime import HITL
 from ursa.cli.tui.agent_info import load_agent_details
+from ursa.cli.tui.event_cards.term import TermCard
 from ursa.cli.tui.helpers import (
     COMMAND_CHOICES,
     TokenUsage,
@@ -47,7 +48,6 @@ from ursa.cli.tui.widgets import (
     ToolMessage,
     WelcomeBanner,
 )
-from ursa.tools.terminal import term_manager
 from ursa.util import crossplatform
 from ursa.util.model_context import (
     model_context_window,
@@ -181,10 +181,7 @@ class UrsaTextualApp(App[None]):
 
     async def on_unmount(self) -> None:
         """Release runtime resources on every graceful Textual shutdown."""
-        try:
-            await term_manager.close_all()
-        finally:
-            await self.hitl.aclose()
+        await self.hitl.aclose()
 
     @property
     def is_ui_thread(self) -> bool:
@@ -557,12 +554,7 @@ class UrsaTextualApp(App[None]):
             )
             return
         if command == "terms":
-            from ursa.tools.terminal import term_manager
-
-            self.push_screen(
-                TermsScreen(term_manager.terminals(), manager=term_manager),
-                callback=lambda _: self.query_one(PromptArea).focus(),
-            )
+            await self._open_terms()
             return
         content = {
             "status": self._status_markdown,
@@ -582,6 +574,20 @@ class UrsaTextualApp(App[None]):
                 ),
             ),
             callback=lambda _: self.query_one(PromptArea).focus(),
+        )
+
+    @on(TermCard.ViewRequested)
+    async def open_card_terminal(self, event: TermCard.ViewRequested) -> None:
+        await self._open_terms(event.term_id)
+
+    async def _open_terms(self, term_id: str | None = None) -> None:
+        from ursa.tools.terminal import term_manager
+
+        def focus_prompt(_: None) -> None:
+            self.query_one(PromptArea).focus()
+
+        await self.push_screen(
+            TermsScreen(term_manager, initial_id=term_id), callback=focus_prompt
         )
 
     async def _show_agents(self) -> None:

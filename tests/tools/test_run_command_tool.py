@@ -1,6 +1,7 @@
 import os
 import signal
 import subprocess
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -70,6 +71,7 @@ async def test_run_command_invokes_subprocess_in_workspace(
     _patch_safety_result(monkeypatch, chat_model, is_safe=True)
 
     def fake_run(*args, **kwargs):
+        recorded["thread"] = threading.get_ident()
         recorded["args"] = args
         recorded["kwargs"] = kwargs
         return SimpleNamespace(stdout="output", stderr="", returncode=0)
@@ -78,16 +80,9 @@ async def test_run_command_invokes_subprocess_in_workspace(
     monkeypatch.setattr("ursa.sandbox.linux.subprocess.run", fake_run)
     monkeypatch.setattr("ursa.sandbox.mac.subprocess.run", fake_run)
 
-    to_thread_calls = []
-
-    async def fake_to_thread(function, *args, **kwargs):
-        to_thread_calls.append(function)
-        return function(*args, **kwargs)
+    caller_thread = threading.get_ident()
 
     monkeypatch.setattr("ursa.tools.run_command_tool.subprocess.run", fake_run)
-    monkeypatch.setattr(
-        "ursa.tools.run_command_tool.asyncio.to_thread", fake_to_thread
-    )
 
     result, recorder = await ainvoke_with_event_recorder(
         run_command.coroutine,
@@ -105,11 +100,7 @@ async def test_run_command_invokes_subprocess_in_workspace(
     assert Path(recorded["kwargs"]["cwd"]) == tmp_path
     assert recorded["kwargs"]["shell"] is True
     assert recorded["kwargs"]["timeout"] == expected
-    assert [function.__name__ for function in to_thread_calls] == [
-        "is_working",
-        "execute",
-    ]
-    assert to_thread_calls[0].__self__ is to_thread_calls[1].__self__
+    assert recorded["thread"] != caller_thread
     assert events[0] == (
         "ursa_agent_progress",
         {
@@ -576,3 +567,56 @@ async def test_run_command_reports_subprocess_errors(
     )
 
     assert "OSError: boom" in result
+
+
+def test_execution_agent_runs_command_with_sync_sqlite_and_model(tmp_path):
+    """Exercise the synchronous graph, ToolRuntime injection and safety review."""
+    from langchain_core.language_models.fake_chat_models import (
+        GenericFakeChatModel,
+    )
+    from langchain_core.messages import AIMessage
+
+    from ursa.agents import ExecutionAgent
+
+    safety_prompts = []
+
+    class Model(GenericFakeChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        def with_structured_output(self, schema, **kwargs):
+            def invoke(prompt, config=None):
+                if schema is SafetyAssessment:
+                    safety_prompts.append(prompt)
+                    return {"is_safe": True, "reason": "test"}
+                return {"is_complete": True, "reason": "complete"}
+
+            return SimpleNamespace(invoke=invoke)
+
+    model = Model(
+        messages=iter([
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "run_command",
+                        "args": {"query": "echo sync-ok"},
+                        "id": "sync-command",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="Finished."),
+            AIMessage(content="Summary."),
+        ])
+    )
+    agent = ExecutionAgent(
+        llm=model, workspace=tmp_path, safe_codes=["sync-test-program"]
+    )
+    result = agent.invoke("Run the command.")
+    assert len(safety_prompts) == 1
+    assert "sync-test-program" in safety_prompts[0]
+    message = next(
+        message for message in result["messages"] if message.type == "tool"
+    )
+    assert message.content == "STDOUT:\nsync-ok\n\nSTDERR:\n"

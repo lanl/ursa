@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from itertools import islice
 from math import ceil
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import yaml
 from pydantic import SecretStr, ValidationError
@@ -18,7 +18,12 @@ from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import (
+    Horizontal,
+    ScrollableContainer,
+    Vertical,
+    VerticalScroll,
+)
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.timer import Timer
@@ -47,9 +52,7 @@ from ursa.cli.config import (
 from ursa.cli.runtime import HITL
 from ursa.cli.tui.agent_info import AgentDetails, ToolDetails, load_agent_tools
 from ursa.cli.tui.helpers import _fuzzy_score
-from ursa.cli.tui.terminal_view import TerminalView
 from ursa.cli.tui.tips import random_tip
-from ursa.tools.terminal import TermInfo, TermManager, term_manager
 from ursa.util.inference_providers import (
     ModelLister,
     ProviderConfig,
@@ -58,6 +61,9 @@ from ursa.util.inference_providers import (
     sort_provider_models,
     supported_model_providers,
 )
+
+if TYPE_CHECKING:
+    from ursa.tools.terminal.manager import TermManager
 
 
 class PromptArea(TextArea):
@@ -1255,114 +1261,85 @@ class InformationScreen(ModalScreen[None]):
 
 
 class TermsScreen(ModalScreen[None]):
-    """Tabbed, view-only display of managed terminal sessions."""
+    """Live, read-only view of the selected terminal."""
 
-    BINDINGS = [
-        Binding("escape,q", "close", "Close", priority=True),
-    ]
+    BINDINGS = [Binding("escape,q", "close", "Close", priority=True)]
 
     def __init__(
-        self,
-        terminals: Sequence[TermInfo],
-        *,
-        manager: TermManager = term_manager,
-        refresh_interval: float = 0.5,
+        self, manager: "TermManager", initial_id: str | None = None
     ) -> None:
         super().__init__()
-        self.terminals = tuple(
-            sorted(terminals, key=lambda term: term.creation_order)
-        )
         self.manager = manager
-        self.refresh_interval = refresh_interval
-        self._refresh_timer: Timer | None = None
-        self._tabs: TabbedContent | None = None
+        self._initial_id = initial_id
+        self._ids: tuple[str, ...] = ()
+        self._displayed_id: str | None = None
 
     def compose(self) -> ComposeResult:
         with Vertical(id="terminals"):
             yield Static("Terminals", id="terminals-title")
-            if not self.terminals:
-                yield Static(
-                    "No managed terminal sessions.",
-                    classes="terminals-empty",
-                )
-                return
-            newest_pane = f"terminal-tab-{self.terminals[-1].term_id}"
-            with TabbedContent(initial=newest_pane, id="terminal-tabs") as tabs:
-                self._tabs = tabs
-                for terminal in self.terminals:
-                    term_id = terminal.term_id
-                    with TabPane(
-                        term_id,
-                        id=f"terminal-tab-{term_id}",
-                    ):
-                        yield TerminalView(
-                            term_id,
-                            manager=self.manager,
-                            id=f"terminal-view-{term_id}",
-                        )
+            with Horizontal():
+                yield OptionList(id="terminal-picker")
+                with ScrollableContainer(id="terminal-viewport"):
+                    yield Static(
+                        "No managed terminal sessions.",
+                        id="terminal-screen",
+                        markup=False,
+                    )
 
     def on_mount(self) -> None:
-        if hasattr(self.manager, "terminals"):
-            self._refresh_timer = self.set_interval(
-                self.refresh_interval,
-                self._sync_terminals,
+        if self._refresh_picker() is not None:
+            self.query_one("#terminal-screen", Static).update(
+                "Loading terminal…"
             )
+        self.set_interval(0.25, self._refresh_screen)
 
-    def on_unmount(self) -> None:
-        if self._refresh_timer is not None:
-            self._refresh_timer.stop()
-            self._refresh_timer = None
-
-    async def _sync_terminals(self) -> None:
-        manager_terminals = getattr(self.manager, "terminals", None)
+    def _refresh_picker(self) -> Option | None:
+        picker = self.query_one(OptionList)
+        ids = self.manager.ids()
+        previous = picker.highlighted_option
+        preferred = previous.id if previous else self._initial_id
         if (
-            manager_terminals is None
-            or self._tabs is None
-            or not self.is_mounted
+            self._initial_id
+            and preferred == self._initial_id
+            and preferred not in ids
         ):
-            return
-        latest = tuple(
-            sorted(manager_terminals(), key=lambda term: term.creation_order)
-        )
-        if latest == self.terminals:
-            return
-        previous_ids = [terminal.term_id for terminal in self.terminals]
-        latest_ids = [terminal.term_id for terminal in latest]
-        if not latest_ids:
-            return
-
-        added = [term for term in latest if term.term_id not in previous_ids]
-        removed = [
-            term_id for term_id in previous_ids if term_id not in latest_ids
-        ]
-
-        for term_id in removed:
-            await self._tabs.remove_pane(f"terminal-tab-{term_id}")
-
-        previous_active = self._tabs.active
-        for terminal in added:
-            term_id = terminal.term_id
-            await self._tabs.add_pane(
-                TabPane(
-                    term_id,
-                    TerminalView(
-                        term_id,
-                        manager=self.manager,
-                        id=f"terminal-view-{term_id}",
-                    ),
-                    id=f"terminal-tab-{term_id}",
-                )
+            self.notify(f"Terminal {preferred} is closed.")
+            self.dismiss()
+            return None
+        if ids != self._ids:
+            picker.clear_options().add_options(
+                Option(id_, id=id_) for id_ in ids
             )
+            if ids:
+                picker.highlighted = (
+                    ids.index(preferred) if preferred in ids else len(ids) - 1
+                )
+            self._ids = ids
+        return picker.highlighted_option
 
-        self.terminals = latest
-        if added and previous_active == f"terminal-tab-{previous_ids[-1]}":
-            self._tabs.active = f"terminal-tab-{latest_ids[-1]}"
-        elif previous_active in {
-            f"terminal-tab-{term_id}" for term_id in latest_ids
-        }:
-            self._tabs.active = previous_active
-        else:
-            self._tabs.active = f"terminal-tab-{latest_ids[-1]}"
+    async def _refresh_screen(self) -> None:
+        if self.app.screen is not self:
+            return
+        pane = self.query_one("#terminal-screen", Static)
+        selected = self._refresh_picker()
+        if selected is None or selected.id is None:
+            self._displayed_id = None
+            pane.update("No managed terminal sessions.")
+            return
+        try:
+            frame = await self.manager.styled_screen(selected.id)
+            content = Text.from_ansi(frame, no_wrap=True, overflow="crop")
+        except KeyError:
+            content = "Terminal session closed."
+        except Exception as error:
+            content = f"Unable to read terminal: {error}"
+        if self.query_one(OptionList).highlighted_option is selected:
+            pane.update(content)
+            if selected.id != self._displayed_id:
+                self._displayed_id = selected.id
+                self.query_one(
+                    "#terminal-viewport", ScrollableContainer
+                ).anchor()
 
     def action_close(self) -> None:
         self.dismiss(None)
