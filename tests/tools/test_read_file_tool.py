@@ -22,7 +22,6 @@ def fixed_monotonic_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
         lambda: FIXED_MONOTONIC_TIMESTAMP_NS,
     )
     monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
-    monkeypatch.delenv("URSA_ACCESS_NETWORK", raising=False)
 
 
 @pytest.mark.parametrize("absolute", [False, True])
