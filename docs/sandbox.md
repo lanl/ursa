@@ -28,7 +28,7 @@ sandboxed commands:
 URSA_NETWORK_ACCESS=0 ursa
 ```
 
-`URSA_ACCESS_NETWORK=0` remains supported as a compatibility alias. Command
+`URSA_NETWORK_ACCESS=0` remains supported as a compatibility alias. Command
 network isolation requires `URSA_SBX=1`; URSA exits with a concise error rather
 than claiming protection when the sandbox is disabled. On Windows, no command
 sandbox is currently implemented, so either network-policy variable set to `0`
