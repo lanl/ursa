@@ -37,7 +37,6 @@ def _message_stream(content: str) -> Iterator[AIMessage]:
 @pytest.fixture(autouse=True)
 def enable_network_for_existing_tests(monkeypatch):
     monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
-    monkeypatch.delenv("URSA_ACCESS_NETWORK", raising=False)
 
 
 def test_git_agents_are_disabled_by_no_network_policy(monkeypatch, tmpdir):
