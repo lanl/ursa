@@ -7,6 +7,7 @@ from pathlib import Path
 
 import typer
 
+from ursa.sandbox import validate_network_sandbox_configuration
 from ursa.util.http import inject_truststore_into_ssl
 
 logger = logging.getLogger(__name__)
@@ -40,6 +41,11 @@ def main(
     """Launch the Ursa Web Dashboard."""
     logging.basicConfig(level=logging.INFO)
     inject_truststore_into_ssl()
+    try:
+        validate_network_sandbox_configuration()
+    except RuntimeError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(2) from None
     try:
         import os
 

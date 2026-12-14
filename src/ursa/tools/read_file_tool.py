@@ -7,6 +7,7 @@ from langchain.tools import ToolRuntime
 from langchain_core.tools import tool
 
 from ursa.agents.base import AgentContext
+from ursa.sandbox import network_access_enabled
 from ursa.skills import skill_directories
 from ursa.tools.write_code_tool import _validate_file_path
 from ursa.util.events import ToolEvents
@@ -118,6 +119,9 @@ def download_file_tool(
     Returns:
         Confirmation message with the saved file path.
     """
+    if not network_access_enabled():
+        return "Error downloading file: network access is disabled"
+
     try:
         url = validate_ascii(url)
     except AsciiValidationError as exc:

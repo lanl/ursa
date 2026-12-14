@@ -8,6 +8,7 @@ from langgraph.graph import END
 from langgraph.graph.message import add_messages
 
 from ursa.prompt_library.prompting_prompts import prompting_agent_prompt
+from ursa.sandbox import network_access_enabled
 from ursa.tools import edit_code, read_file, run_command, write_code
 from ursa.tools.read_image_tool import read_image_tool
 from ursa.tools.search_tools import (
@@ -151,7 +152,7 @@ class PromptingAgent(BaseAgent[PromptingState]):
     ):
         super().__init__(llm, **kwargs)
         tool_context = _format_available_tool_context(
-            use_web=use_web,
+            use_web=use_web and network_access_enabled(),
             extra_execution_tools=extra_execution_tools,
         )
         self.prompting_agent_prompt = (

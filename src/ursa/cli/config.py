@@ -25,6 +25,7 @@ from pydantic import (
     model_validator,
 )
 
+from ursa.sandbox import network_access_enabled
 from ursa.security import enforce_group_base_url_policy
 from ursa.util.crossplatform import system_config_path, user_config_paths
 from ursa.util.fileio import atomic_write_text
@@ -1001,6 +1002,12 @@ def resolve_ursa_config(config: UrsaConfig) -> UrsaConfig:
         elif not resolved.workspace.exists():
             resolved._temp_workspace = TemporaryDirectory(prefix="ursa")
             resolved.workspace = Path(resolved._temp_workspace.name)
+
+    if not network_access_enabled():
+        resolved.use_web = False
+        for agent_config in resolved.agent_config.values():
+            if "use_web" in agent_config:
+                agent_config["use_web"] = False
 
     if resolved.use_web:
         for agent_name in ["chat", "execute", "deep_review", "prompt"]:

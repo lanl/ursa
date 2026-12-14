@@ -17,7 +17,9 @@ from ursa.sandbox import (
     NoSandbox,
     SandboxError,
     _disable_sbx_suggestion,
+    network_access_enabled,
     parse_extra_writable_paths,
+    validate_network_sandbox_configuration,
 )
 from ursa.util.events import ToolEvents
 from ursa.util.rendering import event_artifact
@@ -135,11 +137,12 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
             error="Command interrupted",
             query=query,
         ) as span:
-            access_network = os.getenv("URSA_ACCESS_NETWORK", "1") == "1"
+            access_network = network_access_enabled()
             enable_sbx = os.getenv("URSA_SBX", "1") == "1"
             extra_writable_paths = parse_extra_writable_paths(
                 "URSA_EXTRA_WRITABLE_PATHS"
             )
+            validate_network_sandbox_configuration()
             match (pf := platform.system()), prompt_level.lower(), enable_sbx:
                 # NOTE:
                 # * No sandbox if URSA_SAFETY_LEVEL=yolo or URSA_SBX=0

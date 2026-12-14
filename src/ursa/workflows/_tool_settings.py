@@ -5,6 +5,7 @@ from typing import Any
 from langchain_core.tools import BaseTool
 
 from ursa.agents.base import AgentWithTools
+from ursa.sandbox import network_access_enabled
 
 
 class WorkflowToolsMixin:
@@ -33,7 +34,10 @@ class WorkflowToolsMixin:
             )
             if key in kwargs
         }
-        self._tool_agent_kwargs = {**self._agent_kwargs, "use_web": use_web}
+        self._tool_agent_kwargs = {
+            **self._agent_kwargs,
+            "use_web": use_web and network_access_enabled(),
+        }
         self._extra_tools: dict[str, BaseTool] = {}
         self.add_tool(extra_tools or [])
         super().__init__(**kwargs)
