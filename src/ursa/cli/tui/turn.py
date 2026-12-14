@@ -49,6 +49,7 @@ class Turn(Static):
         self._commands_by_tool_call_id: dict[str, RunCommandCard] = {}
         self._commands_overlapped = False
         self._tool_calls_by_id: dict[str, ToolCallCard] = {}
+        self._pending_term_launches: dict[str, str] = {}
         self._edits_by_id: dict[str, EditCard] = {}
         self._summary_count = 0
         self._summary_cards: dict[str, EventCard] = {}
@@ -320,6 +321,27 @@ class Turn(Static):
 
     async def _term_event(self, tool: str, payload: Mapping[str, Any]) -> None:
         if tool == "term":
+            run_id = str(
+                payload.get("_run_id") or payload.get("tool_call_id") or ""
+            )
+            if payload.get("phase") == "start":
+                command = str(payload.get("cmd") or "")
+                self._pending_term_launches[run_id] = command
+                self.update_activity(f"Running {command or 'terminal command'}")
+                return
+
+            command = self._pending_term_launches.pop(run_id, None)
+            if command is not None:
+                payload = {"cmd": command, **payload}
+                if self._pending_term_launches:
+                    latest = next(
+                        reversed(self._pending_term_launches.values())
+                    )
+                    self.update_activity(
+                        f"Running {latest or 'terminal command'}"
+                    )
+                else:
+                    self.update_activity("Thinking…")
             # Foreground stdout can contain anything, even a JSON session handle.
             message = payload.get("tool_message")
             handle = (
@@ -335,22 +357,16 @@ class Turn(Static):
         if not isinstance(term_id, str) or not re.fullmatch(
             r"[A-Za-z0-9]{8}", term_id
         ):
-            await self._default_tool_event(payload)
-            return
+            if tool != "term":
+                await self._default_tool_event(payload)
+                return
+            term_id = None
 
-        pending = (
-            self._tool_calls_by_id.pop(str(payload.get("_run_id")), None)
-            if tool == "term"
-            else None
-        )
-        card = self.cards.get(f"term:{term_id}")
+        card = self.cards.get(f"term:{term_id or 'foreground'}")
         if not isinstance(card, TermCard):
             card = TermCard(term_id)
-            await self._replace_or_mount(card.key, card, before=pending)
+            await self._replace_or_mount(card.key, card)
         card.record_call(tool, payload)
-        if pending is not None:
-            del self.cards[pending.key]
-            await pending.remove()
 
     def _latest_file_card(
         self, operation: str, path: str
@@ -486,9 +502,7 @@ class Turn(Static):
             tokens=self.token_usage,
         )
 
-    async def _replace_or_mount(
-        self, key: str, card: EventCard, *, before: EventCard | None = None
-    ) -> None:
+    async def _replace_or_mount(self, key: str, card: EventCard) -> None:
         previous = self.cards.get(key)
         if previous is not None:
             await previous.remove()
@@ -497,7 +511,7 @@ class Turn(Static):
         events.add_class("has-events")
         events.remove_class("hidden")
         self.query_one(ActivityIndicator).remove_class("activity-after-user")
-        await events.mount(card, before=before)
+        await events.mount(card)
         if self.card_details_expanded:
             card.set_expanded(True)
 

@@ -129,6 +129,47 @@ async def test_live_pane_follows_bottom_until_user_scrolls_up(tmp_path):
         )
 
 
+async def test_foreground_transcript_updates_and_can_switch_to_live_session(
+    tmp_path,
+):
+    commands = ["$ first\n" + "\n".join(f"row {i}" for i in range(60))]
+    terminals = Terminals(live="Live output")
+    app = UrsaTextualApp(FakeHITL(tmp_path))
+    async with app.run_test(size=(80, 24)) as pilot:
+        await app.push_screen(TermsScreen(terminals, transcript=commands))
+        picker = app.screen.query_one(OptionList)
+        pane = app.screen.query_one("#terminal-screen", Static)
+        viewport = app.screen.query_one(
+            "#terminal-viewport", ScrollableContainer
+        )
+        assert str(picker.highlighted_option.prompt) == "Turn commands"
+        await eventually(
+            pilot,
+            lambda: str(pane.content) == commands[0]
+            and viewport.is_vertical_scroll_end,
+        )
+        assert not terminals.calls
+
+        viewport.focus()
+        await pilot.press("home")
+        await eventually(pilot, lambda: viewport.scroll_y == 0)
+        commands.append("$ second\nSecond output")
+        await eventually(
+            pilot, lambda: str(pane.content).endswith(commands[-1])
+        )
+        assert viewport.scroll_y == 0
+
+        picker.focus()
+        await pilot.press("down")
+        await eventually(pilot, lambda: str(pane.content) == "Live output")
+        commands.append("$ third\nThird output")
+        await pilot.press("up")
+        await eventually(
+            pilot, lambda: str(pane.content).endswith(commands[-1])
+        )
+        assert set(terminals.calls) == {"live"}
+
+
 async def test_requested_session_is_selected_immediately(tmp_path, monkeypatch):
     terminals = Terminals(older="Older", newest="Newest")
     monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
@@ -207,3 +248,36 @@ async def test_term_card_click_opens_its_session(tmp_path, monkeypatch):
         assert set(terminals.calls) == {"aaaa1111"}
         await pilot.press("escape")
         assert app.focused is app.query_one(PromptArea)
+
+
+async def test_completed_launches_open_a_shared_transcript(
+    tmp_path, monkeypatch
+):
+    terminals = Terminals(aaaa1111="other live session")
+    monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
+    app = UrsaTextualApp(FakeHITL(tmp_path))
+    async with app.run_test(size=(100, 32)) as pilot:
+        turn = Turn("simulate the pendulum", tmp_path)
+        await app.query_one("#conversation", VerticalScroll).mount(turn)
+        handler = TextualEventHandler(app, turn)
+        for cmd, output in [
+            ("which julia", "/opt/homebrew/bin/julia"),
+            ("pwd", "Workspace: /tmp/simulation"),
+        ]:
+            await handler.on_tool_start(
+                {"name": "term"}, "", run_id=cmd, inputs={"cmd": cmd}
+            )
+            await handler.on_tool_end(output, run_id=cmd)
+        card = turn.query_one(TermCard)
+        assert len(turn.cards) == 1
+        hint = card.query_one(".event-expand-hint", Static)
+        assert str(hint.content) == "Click to view"
+        await pilot.pause()
+        await pilot.click(hint)
+        screen = await await_screen(pilot, TermsScreen)
+        pane = screen.query_one("#terminal-screen", Static)
+        await eventually(
+            pilot, lambda: "Workspace: /tmp/simulation" in str(pane.content)
+        )
+        assert "$ which julia\n/opt/homebrew/bin/julia" in str(pane.content)
+        assert not terminals.calls

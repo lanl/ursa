@@ -4,6 +4,7 @@ from typing import cast
 import pytest
 from langchain_core.messages import ToolMessage
 from textual.containers import VerticalScroll
+from textual.widgets import Static
 
 from tests.cli._app_fakes import FakeHITL
 from ursa.cli.runtime import HITL
@@ -11,6 +12,7 @@ from ursa.cli.tui.app import UrsaTextualApp
 from ursa.cli.tui.event_cards import TermCard, ToolCallCard
 from ursa.cli.tui.event_handler import TextualEventHandler
 from ursa.cli.tui.turn import Turn
+from ursa.cli.tui.widgets import ActivityIndicator
 
 
 @pytest.fixture
@@ -78,20 +80,90 @@ async def test_interleaved_tools_group_by_session_within_each_turn(
         assert card.call_count == 3
 
 
-async def test_session_shaped_stdout_stays_in_ordinary_tool_card(app, tmp_path):
+async def test_foreground_commands_share_click_to_view_transcript(
+    app, tmp_path
+):
     async with app.run_test():
-        turn = Turn("print JSON", tmp_path)
+        turn = Turn("inspect workspace", tmp_path)
         await app.query_one("#conversation", VerticalScroll).mount(turn)
         handler = TextualEventHandler(app, turn)
-        stdout = '{"term_id": "abcd1234"}'
+        commands = [
+            ("command -v julia", "/usr/local/bin/julia"),
+            ('printf "Workspace: "; pwd', "Workspace: /science/project"),
+            ("cat data.json", '{"term_id": "abcd1234"}'),
+            ("printf 'hello\\nworld'", "hello\nworld"),
+        ]
+        for i, (cmd, output) in enumerate(commands):
+            await handler.on_tool_start(
+                {"name": "term"}, "", run_id=str(i), inputs={"cmd": cmd}
+            )
+            assert not turn.query(ToolCallCard)
+            activity = turn.query_one(ActivityIndicator).query_one(
+                ".activity-text", Static
+            )
+            assert cmd in str(activity.content)
+            await handler.on_tool_end(
+                ToolMessage(content=output, tool_call_id=str(i)), run_id=str(i)
+            )
+            assert not turn.query(ToolCallCard)
+
+        card = turn.query_one(TermCard)
+        assert list(turn.cards) == [card.key]
+        assert card.term_id is None and card.call_count == 4
+        assert card.transcript == [
+            f"$ {cmd}\n{output}" for cmd, output in commands
+        ]
+        turn.set_card_details_expanded(True)
+        assert not card.expanded
+        assert (
+            str(card.query_one(".event-expand-hint", Static).content)
+            == "Click to view"
+        )
+
+
+async def test_concurrent_launches_separate_foreground_failures_and_retained_sessions(
+    app, tmp_path
+):
+    async with app.run_test():
+        turn = Turn("start jobs", tmp_path)
+        await app.query_one("#conversation", VerticalScroll).mount(turn)
+        handler = TextualEventHandler(app, turn)
+        for cmd in ["top", "missing", "watch"]:
+            await handler.on_tool_start(
+                {"name": "term"}, "", run_id=cmd, inputs={"cmd": cmd}
+            )
+        assert not turn.query(ToolCallCard)
+        await handler.on_tool_end({"term_id": "aaaa1111"}, run_id="top")
+        await handler.on_tool_error(
+            ValueError("executable missing"), run_id="missing"
+        )
+        activity = turn.query_one(ActivityIndicator).query_one(
+            ".activity-text", Static
+        )
+        assert "watch" in str(activity.content)
+        await handler.on_tool_end({"term_id": "bbbb2222"}, run_id="watch")
         await handler.on_tool_start(
-            {"name": "term"},
-            "",
-            run_id="print",
-            inputs={"cmd": "cat data.json"},
+            {"name": "term"}, "", run_id="check", inputs={"cmd": "pwd"}
         )
-        await handler.on_tool_end(
-            ToolMessage(content=stdout, tool_call_id="print"), run_id="print"
+        await handler.on_tool_end("/workspace", run_id="check")
+
+        first, second = (
+            turn.cards["term:" + session]
+            for session in ["aaaa1111", "bbbb2222"]
         )
-        assert not turn.query(TermCard)
-        assert turn.query_one(ToolCallCard).output == stdout
+        assert isinstance(first, TermCard) and isinstance(second, TermCard)
+        assert first.transcript is None and second.transcript is None
+        assert (first.command, second.command) == ("top", "watch")
+        foreground = turn.cards["term:foreground"]
+        assert isinstance(foreground, TermCard)
+        assert foreground.transcript == [
+            "$ missing\nexecutable missing",
+            "$ pwd\n/workspace",
+        ]
+        assert foreground.error_count == 1
+        assert (
+            str(foreground.query_one(".term-card-error", Static).content)
+            == "executable missing"
+        )
+        assert len(turn.cards) == len(turn.query(TermCard)) == 3
+        assert not turn.query(ToolCallCard)

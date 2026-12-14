@@ -51,7 +51,7 @@ InformationScreen, TermsScreen {
 }
 
 #terminal-picker {
-    width: 14;
+    width: 17;
     height: 1fr;
     margin-right: 1;
 }

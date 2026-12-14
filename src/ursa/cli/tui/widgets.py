@@ -1264,13 +1264,22 @@ class TermsScreen(ModalScreen[None]):
     """Live, read-only view of the selected terminal."""
 
     BINDINGS = [Binding("escape,q", "close", "Close", priority=True)]
+    _TRANSCRIPT_ID = "turn-commands"
 
     def __init__(
-        self, manager: "TermManager", initial_id: str | None = None
+        self,
+        manager: "TermManager",
+        initial_id: str | None = None,
+        *,
+        transcript: list[str] | None = None,
     ) -> None:
         super().__init__()
         self.manager = manager
-        self._initial_id = initial_id
+        self._transcript = transcript
+        self._transcript_length = -1
+        self._initial_id = initial_id or (
+            self._TRANSCRIPT_ID if transcript is not None else None
+        )
         self._ids: tuple[str, ...] = ()
         self._displayed_id: str | None = None
 
@@ -1296,6 +1305,8 @@ class TermsScreen(ModalScreen[None]):
     def _refresh_picker(self) -> Option | None:
         picker = self.query_one(OptionList)
         ids = self.manager.ids()
+        if self._transcript is not None:
+            ids = (self._TRANSCRIPT_ID, *ids)
         previous = picker.highlighted_option
         preferred = previous.id if previous else self._initial_id
         if (
@@ -1308,7 +1319,11 @@ class TermsScreen(ModalScreen[None]):
             return None
         if ids != self._ids:
             picker.clear_options().add_options(
-                Option(id_, id=id_) for id_ in ids
+                Option(
+                    "Turn commands" if id_ == self._TRANSCRIPT_ID else id_,
+                    id=id_,
+                )
+                for id_ in ids
             )
             if ids:
                 picker.highlighted = (
@@ -1327,7 +1342,20 @@ class TermsScreen(ModalScreen[None]):
             pane.update("No managed terminal sessions.")
             return
         try:
-            frame = await self.manager.styled_screen(selected.id)
+            if (
+                selected.id == self._TRANSCRIPT_ID
+                and self._transcript is not None
+            ):
+                count = len(self._transcript)
+                if (
+                    self._displayed_id == selected.id
+                    and self._transcript_length == count
+                ):
+                    return
+                frame = "\n\n".join(self._transcript)
+                self._transcript_length = count
+            else:
+                frame = await self.manager.styled_screen(selected.id)
             content = Text.from_ansi(frame, no_wrap=True, overflow="crop")
         except KeyError:
             content = "Terminal session closed."

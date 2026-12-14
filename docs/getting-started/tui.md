@@ -69,10 +69,12 @@ the allocated window may only become available after the first response.
 ### View managed terminals
 
 Calls to the same managed terminal share one card per conversation turn.
-Select **Click to view** on the card to open that session, or run `/terms` to
-open the newest session. Select another ID to see its current output and
-use the scrollbars to inspect a larger view. Ghostty sessions show the styled
-terminal screen. Pipe-backed sessions show recent process output.
+Select **Click to view** to open that session. Short foreground commands share
+a separate card that opens a transcript of their commands and output.
+
+Run `/terms` to open the newest managed session. Select another ID to see its
+current output and use the scrollbars to inspect a larger view. Ghostty sessions
+show the styled terminal screen. Pipe-backed sessions show recent process output.
 
 The pane follows new output at the bottom. Scroll up to read earlier lines,
 then scroll back to the bottom to resume following. Press **Escape** or **Q**
