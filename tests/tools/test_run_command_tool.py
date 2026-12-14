@@ -49,7 +49,7 @@ def test_no_network_policy_rejects_disabled_sandbox(monkeypatch):
 
 
 def test_no_network_policy_has_specific_windows_error(monkeypatch):
-    monkeypatch.setenv("URSA_ACCESS_NETWORK", "0")
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
     monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Windows")
 
     with pytest.raises(
