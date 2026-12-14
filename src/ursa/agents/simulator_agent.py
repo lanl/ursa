@@ -18,7 +18,7 @@ from ursa.agents import ChatAgent, RAGAgent
 from ursa.agents.base import BaseAgent, _render_for_summary
 from ursa.agents.chat_agent import ChatState
 from ursa.prompt_library.execution_prompts import recap_prompt
-from ursa.util.events import ToolEvents
+from ursa.util.events import AgentEvents, ToolEvents
 
 documenter_prompt = """
 You are a responsible and efficient agent tasked ensuring adequate documentation to pass 
@@ -115,10 +115,12 @@ class SimulatorAgent(BaseAgent[State]):
             thread_id=thread_id,
             **kwargs,
         )
+        embedding = self.rag_tool_embedding
         self.documenter_prompt = documenter_prompt
         self.runner_prompt = runner_prompt
         self.recap_prompt = recap_prompt
         self.log_state = log_state
+        self.embedding = embedding
         self.use_web = use_web
         self.documenter = ChatAgent(
             llm=llm,
@@ -154,11 +156,11 @@ class SimulatorAgent(BaseAgent[State]):
                 "run_arxiv_search",
             ])
 
-        if self.rag_tool_embedding is not None:
+        if embedding is not None:
             self.rag_agent = RAGAgent(
                 llm=self.llm,
                 workspace=self.workspace,
-                embedding=self.rag_tool_embedding,
+                embedding=embedding,
                 group=self.rag_tool_group or self.group,
                 return_k=self.rag_tool_return_k,
                 thread_id="simulation_documentation_rag",
@@ -306,7 +308,7 @@ class SimulatorAgent(BaseAgent[State]):
             except Exception as e:
                 response_content = f"Response errors {ee} and {e}"
                 response = AIMessage(content=response_content)
-                events = self.events(config)
+                events: AgentEvents = self.events(config)
                 events.emit(
                     "Primary recap failed",
                     stage="recap",

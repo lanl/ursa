@@ -3,14 +3,13 @@ import logging
 import mimetypes
 from pathlib import Path
 
-import pymupdf
-from langchain.tools import ToolException, ToolRuntime
+from langchain.tools import ToolRuntime
 from langchain_core.messages.content import (
     ImageContentBlock,
     TextContentBlock,
     create_image_block,
 )
-from langchain_core.tools import tool
+from langchain_core.tools import ToolException, tool
 
 from ursa.agents.base import AgentContext
 from ursa.tools.read_file_tool import _validate_read_path
@@ -38,7 +37,12 @@ def read_image_tool(
     assert resolved_path is not None
     try:
         image_block = image_block_from_file(resolved_path)
-    except (ImageReadError, OSError, pymupdf.FileDataError) as exc:
+    except (ImageReadError, OSError, RuntimeError) as exc:
+        if isinstance(exc, RuntimeError):
+            from pymupdf import FileDataError
+
+            if not isinstance(exc, FileDataError):
+                raise
         logger.exception(
             "Image read failed",
             exc_info=exc,
@@ -85,6 +89,8 @@ def image_block_from_file(
         raise ImageReadError(f"Unsupported image type: {filename.name}")
 
     if mime_type == "image/svg+xml":
+        import pymupdf
+
         with pymupdf.open(filename) as document:
             page = document[0]
             pixmap = page.get_pixmap()
