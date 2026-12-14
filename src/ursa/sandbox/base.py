@@ -45,7 +45,7 @@ def validate_network_sandbox_configuration() -> None:
         raise RuntimeError(
             f"{policy} is incompatible with URSA_SBX=0 because command "
             "network isolation requires the sandbox. Set URSA_SBX=1, or "
-            "unset URSA_NETWORK_ACCESS and URSA_ACCESS_NETWORK if network "
+            "unset URSA_NETWORK_ACCESS if network "
             "isolation is not wanted."
         )
     if os.getenv("URSA_SAFETY_LEVEL", "").strip().lower() == "yolo":
