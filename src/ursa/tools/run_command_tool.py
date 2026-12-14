@@ -66,9 +66,20 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
             "Invalid URSA_COMMAND_TIMEOUT_SECONDS: expected a positive integer "
             "number of seconds. Command was not executed."
         )
-    workspace_dir = Path(runtime.context.workspace)
     events = ToolEvents.from_runtime("run_command", runtime)
     prompt_level = os.getenv("URSA_SAFETY_LEVEL", "default").strip().lower()
+    safety_error = _check_command_safety(query, runtime, events, prompt_level)
+    if safety_error is not None:
+        return safety_error
+    return _execute_command(query, runtime, events, prompt_level, timeout)
+
+
+def _check_command_safety(
+    query: str,
+    runtime: ToolRuntime[AgentContext],
+    events: ToolEvents,
+    prompt_level: str,
+) -> str | None:
     if prompt_level in {"none", "yolo"}:
         events.emit(
             "Command safety check bypassed",
@@ -77,6 +88,7 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
             safe=True,
             reason=f"URSA_SAFETY_LEVEL={prompt_level}",
         )
+        return None
     else:
         if runtime.store is not None:
             search_results = runtime.store.search(
@@ -126,6 +138,17 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
             reason=safety_result.reason,
         )
 
+    return None
+
+
+def _execute_command(
+    query: str,
+    runtime: ToolRuntime[AgentContext],
+    events: ToolEvents,
+    prompt_level: str,
+    timeout: int,
+) -> str:
+    workspace_dir = Path(runtime.context.workspace)
     try:
         with events.range(
             "execute",

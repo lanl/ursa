@@ -1,5 +1,7 @@
 """Verify offline staging without depending on external download sites."""
 
+from tests.conftest import extraskip
+
 import hashlib
 import json
 import threading
@@ -7,6 +9,8 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+
+extraskip("harbor")
 
 from ursa.integrations.harbor.downloads import prefetch
 
