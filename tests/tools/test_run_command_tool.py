@@ -15,7 +15,6 @@ from tests.tools.utils import (
 )
 from ursa.sandbox.base import (
     _run_process_group,
-    network_access_enabled,
     validate_network_sandbox_configuration,
 )
 from ursa.sandbox.mac import MacSandbox
@@ -35,8 +34,6 @@ def fixed_monotonic_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("URSA_SBX", "0")
     monkeypatch.delenv("URSA_SAFETY_LEVEL", raising=False)
     monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
-
-
 
 
 def test_no_network_policy_rejects_disabled_sandbox(monkeypatch):
