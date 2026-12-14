@@ -2201,8 +2201,9 @@
 <p>URSA now sandboxes commands executed through <code>run_command</code> by default on Linux
 and macOS. Commands can write inside the configured workspace and temporary
 storage; other filesystem locations are read-only unless explicitly allowed.
-File reads and network access remain enabled by default. These restrictions
-apply to <code>run_command</code>, not every URSA tool.</p>
+File reads and network access remain enabled by default. Filesystem sandbox
+restrictions apply to <code>run_command</code>; the network policy also controls URSA's
+built-in web/search and download tools.</p>
 <h2 id="start-with-sandboxing-enabled">Start with sandboxing enabled<a class="headerlink" href="#start-with-sandboxing-enabled" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Linux:</strong> Install <a href="https://github.com/containers/bubblewrap">Bubblewrap</a> and
@@ -2214,9 +2215,17 @@ apply to <code>run_command</code>, not every URSA tool.</p>
 <h2 id="customize-access">Customize access<a class="headerlink" href="#customize-access" title="Permanent link">&para;</a></h2>
 <p>Set environment variables before launching URSA. The following examples use a
 POSIX shell on Linux or macOS.</p>
-<p>Block network access for sandboxed commands:</p>
-<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nv">URSA_ACCESS_NETWORK</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>ursa
+<p>Disable built-in web/search and download tools and block network access for
+sandboxed commands:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nv">URSA_NETWORK_ACCESS</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>ursa
 </code></pre></div>
+<p><code>URSA_NETWORK_ACCESS=0</code> remains supported as a compatibility alias. Command
+network isolation requires <code>URSA_SBX=1</code>; URSA exits with a concise error rather
+than claiming protection when the sandbox is disabled. On Windows, no command
+sandbox is currently implemented, so either network-policy variable set to <code>0</code>
+is rejected with platform-specific guidance. <code>URSA_SAFETY_LEVEL=yolo</code> is also
+incompatible because it disables the sandbox; use <code>none</code> to skip model safety
+checks while retaining sandbox isolation.</p>
 <p>Allow writes to additional existing directories, such as a package cache or
 shared output folder:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nv">URSA_EXTRA_WRITABLE_PATHS</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$HOME</span><span class="s2">/.cache/uv:</span><span class="nv">$HOME</span><span class="s2">/ursa-output&quot;</span><span class="w"> </span>ursa
