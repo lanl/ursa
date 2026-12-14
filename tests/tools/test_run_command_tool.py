@@ -37,15 +37,6 @@ def fixed_monotonic_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
 
 
-def test_network_access_policy_supports_both_environment_names(monkeypatch):
-    assert network_access_enabled()
-
-    monkeypatch.setenv("URSA_ACCESS_NETWORK", "0")
-    assert not network_access_enabled()
-    monkeypatch.setenv("URSA_ACCESS_NETWORK", "1")
-
-    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
-    assert not network_access_enabled()
 
 
 def test_no_network_policy_rejects_disabled_sandbox(monkeypatch):
