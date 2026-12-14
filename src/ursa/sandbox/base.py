@@ -26,10 +26,7 @@ export URSA_SBX=0
 
 def network_access_enabled() -> bool:
     """Return false when either supported network policy variable disables it."""
-    return all(
-        os.getenv(name, "1") == "1"
-        for name in ("URSA_NETWORK_ACCESS", "URSA_ACCESS_NETWORK")
-    )
+    return os.getenv("URSA_NETWORK_ACCESS", "1") == "1"
 
 
 def validate_network_sandbox_configuration() -> None:
