@@ -217,7 +217,7 @@ async def test_scroll_rejects_zero_wheel_steps(manager):
 
 
 @pytest.fixture(params=["process", "ghostty"])
-def backend(request, monkeypatch):
+def backend(request, monkeypatch, terminal_sandbox):
     backend = request.param
     if backend == "ghostty":
         monkeypatch.setenv("URSA_TERM_BACKEND", "auto")

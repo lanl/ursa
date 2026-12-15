@@ -373,7 +373,7 @@ async def test_chat_agent_dispatches_and_reads_detached_terminal(
 
 
 async def test_sync_stream_opens_terminal_and_sync_input_works_inside_caller_loop(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, terminal_sandbox
 ):
     from ursa.tools.term_tool import term_close, term_read, term_send
 

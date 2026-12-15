@@ -12,7 +12,7 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Unix PTY")
 
 
 @pytest.fixture(autouse=True)
-async def native_terminal(monkeypatch):
+async def native_terminal(monkeypatch, terminal_sandbox):
     monkeypatch.setenv("URSA_TERM_BACKEND", "ghostty")
     try:
         manager.supports_screen()

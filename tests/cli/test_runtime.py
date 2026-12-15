@@ -556,7 +556,9 @@ async def test_closed_runtime_rejects_agent_loading_without_waiting(
         )
 
 
-async def test_runtime_shutdown_closes_detached_terminal(tmp_path, monkeypatch):
+async def test_runtime_shutdown_closes_detached_terminal(
+    tmp_path, monkeypatch, terminal_sandbox
+):
     from ursa.tools.terminal import term_manager
 
     _stub_hitl_dependencies(monkeypatch)

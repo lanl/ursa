@@ -12,7 +12,7 @@ from ursa.tools.terminal import term_manager as manager
 
 
 @pytest.fixture(autouse=True)
-async def process_term(monkeypatch):
+async def process_term(monkeypatch, terminal_sandbox):
     monkeypatch.setenv("URSA_TERM_BACKEND", "process")
     yield
     await manager.close_all()

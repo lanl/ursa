@@ -32,6 +32,20 @@ def _load_dotenv():
 
 
 @pytest.fixture
+def terminal_sandbox(monkeypatch, tmp_path):
+    """Use the host sandbox for terminal tests when its backend is available."""
+    from ursa.sandbox import BaseSandbox, SandboxError
+
+    try:
+        BaseSandbox._get_sandbox(tmp_path)
+    except SandboxError:
+        # Containerized test hosts often forbid the namespaces bubblewrap
+        # needs. Keep those hosts useful for terminal behavior tests while the
+        # dedicated sandbox tests continue to cover backend selection.
+        monkeypatch.setenv("URSA_SBX", "0")
+
+
+@pytest.fixture
 def fake_keyring(monkeypatch):
     """Install a password lookup without accessing the system keyring."""
 

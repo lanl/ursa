@@ -10,7 +10,7 @@ from ursa.tools.terminal import term_manager as manager
 
 
 @pytest.fixture(autouse=True)
-async def cleanup(monkeypatch):
+async def cleanup(monkeypatch, terminal_sandbox):
     monkeypatch.setenv("URSA_TERM_BACKEND", "process")
     yield
     await manager.close_all()
