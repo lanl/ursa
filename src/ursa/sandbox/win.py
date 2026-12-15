@@ -1,4 +1,108 @@
-from ursa.sandbox.base import BaseSandbox
+import json
+import os
+import subprocess
+import tempfile
+from pathlib import Path
+
+from ursa.sandbox.base import BaseSandbox, SandboxError, _disable_sbx_suggestion
 
 
-class WindowsSandbox(BaseSandbox): ...
+class WindowsSandbox(BaseSandbox):
+    """MXC Sandbox on Windows."""
+
+    @property
+    def cmd_template(self) -> str:
+        return "powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -Command {cmd}"
+
+    @property
+    def sbx_path(self) -> str:
+        value = os.getenv("WXC_EXEC_PATH")
+        if value is None:
+            raise SandboxError(
+                f"WXC_EXEC_PATH env var not found. {_disable_sbx_suggestion}"
+            )
+        path = Path(value).resolve()
+        if path.is_file():
+            return str(path)
+        else:
+            raise SandboxError(
+                f"{path} does not exist. {_disable_sbx_suggestion}"
+            )
+
+    def __init__(
+        self,
+        cwd: Path,
+        extra_writable_paths: list[Path],
+        access_network: bool = True,
+        tmpdir: Path | None = None,
+        timeout: int = 600_000,
+    ):
+        self.cwd = cwd.resolve()
+        self.extra_writable_paths = extra_writable_paths
+        self.access_network = access_network
+        self.tmpdir = tmpdir
+        self.timeout = timeout
+
+    def make_sbx_config(
+        self,
+        cmd: str,
+        allow_network: bool = True,
+        extra_writable_paths: list[Path] | None = None,
+        timeout: int = 600_000,
+    ):
+        writable_paths = [self.cwd]
+        if extra_writable_paths:
+            writable_paths.extend(
+                str(p.resolve()) for p in extra_writable_paths if p.exists()
+            )
+        config = {
+            "version": "1.0.0",
+            "containment": "processcontainer",
+            "process": {
+                "commandLine": self.cmd_template.format(cmd=cmd),
+                "cwd": self.workspace,
+                "timeout": timeout,
+            },
+            "filesystem": {
+                "readonlyPaths": ["C:\\"],
+                "readwritePaths": [self.workspace],
+            },
+            "ui": {"disable": False},
+        }
+        if not allow_network:
+            config["network"] = {
+                "egress": {"default": "deny"},
+                "ingress": {":default": "deny", "hostLoopback": "deny"},
+            }
+        return config
+
+    def execute(self, cmd: str) -> str:
+        """Run system command in powershell.
+
+        You can safely ignore and HIDE the following error:
+
+        Attempting to perform the InitializeDefaultDrives operation on the \
+        'FileSystem' provider failed.
+        """
+        with tempfile.NamedTemporaryFile(
+            mode="w+", suffix=".json", encoding="utf-8"
+        ) as file:
+            content = self.make_sbx_config(
+                cmd,
+                allow_network=self.access_network,
+                extra_writable_paths=self.extra_writable_paths,
+                timeout=self.timeout,
+            )
+            file.write(json.dumps(content))
+            file.flush()
+            result = subprocess.run(
+                f"{self.sbx_path} {file.name}",
+                shell=True,
+                check=False,
+                text=True,
+                capture_output=True,
+            )
+            return f"{result.stdout}\n{result.stderr}"
+
+    def is_working(self) -> bool:
+        return self.sbx_path is not None
