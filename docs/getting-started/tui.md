@@ -66,6 +66,21 @@ the allocated window may only become available after the first response.
 | **Ctrl+Q** or `/exit` | Exit gracefully, waiting for an active turn to finish. |
 | **Ctrl+D** | Exit immediately without cleanup; reserve this for a stuck turn. |
 
+### View managed terminals
+
+Calls to the same managed terminal share one card per conversation turn.
+Select **Click to view** to open that session. Short foreground commands share
+a separate card that opens a transcript of their commands and output.
+
+Run `/terms` to open the newest managed session. Select another ID to see its
+current output and use the scrollbars to inspect a larger view. Ghostty sessions
+show the styled terminal screen. Pipe-backed sessions show recent process output.
+
+The pane follows new output at the bottom. Scroll up to read earlier lines,
+then scroll back to the bottom to resume following. Press **Escape** or **Q**
+to return to the conversation. For sending input, waiting for a prompt, and
+reading older output, see the [terminal tools reference](../reference/terminal.md).
+
 ## 3. Chat with the assistant
 
 ```text

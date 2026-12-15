@@ -9,7 +9,7 @@ from dataclasses import dataclass, replace
 from itertools import islice
 from math import ceil
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import yaml
 from pydantic import SecretStr, ValidationError
@@ -18,7 +18,12 @@ from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import (
+    Horizontal,
+    ScrollableContainer,
+    Vertical,
+    VerticalScroll,
+)
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.timer import Timer
@@ -56,6 +61,9 @@ from ursa.util.inference_providers import (
     sort_provider_models,
     supported_model_providers,
 )
+
+if TYPE_CHECKING:
+    from ursa.tools.terminal.manager import TermManager
 
 
 class PromptArea(TextArea):
@@ -185,6 +193,9 @@ class PromptArea(TextArea):
         self.insert("\n")
 
     def action_clear_prompt(self) -> None:
+        if getattr(self.app, "_agent_running", False):
+            self.app.action_cancel_agent()
+            return
         self._remember(self.text)
         self._history_index = len(self.prompt_history)
         self.load_text("")
@@ -1247,6 +1258,119 @@ class InformationScreen(ModalScreen[None]):
 
     def action_page_down(self) -> None:
         self._scroll_view().action_page_down()
+
+
+class TermsScreen(ModalScreen[None]):
+    """Live, read-only view of the selected terminal."""
+
+    BINDINGS = [Binding("escape,q", "close", "Close", priority=True)]
+    _TRANSCRIPT_ID = "turn-commands"
+
+    def __init__(
+        self,
+        manager: "TermManager",
+        initial_id: str | None = None,
+        *,
+        transcript: list[str] | None = None,
+    ) -> None:
+        super().__init__()
+        self.manager = manager
+        self._transcript = transcript
+        self._transcript_length = -1
+        self._initial_id = initial_id or (
+            self._TRANSCRIPT_ID if transcript is not None else None
+        )
+        self._ids: tuple[str, ...] = ()
+        self._displayed_id: str | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="terminals"):
+            yield Static("Terminals", id="terminals-title")
+            with Horizontal():
+                yield OptionList(id="terminal-picker")
+                with ScrollableContainer(id="terminal-viewport"):
+                    yield Static(
+                        "No managed terminal sessions.",
+                        id="terminal-screen",
+                        markup=False,
+                    )
+
+    def on_mount(self) -> None:
+        if self._refresh_picker() is not None:
+            self.query_one("#terminal-screen", Static).update(
+                "Loading terminal…"
+            )
+        self.set_interval(0.25, self._refresh_screen)
+
+    def _refresh_picker(self) -> Option | None:
+        picker = self.query_one(OptionList)
+        ids = self.manager.ids()
+        if self._transcript is not None:
+            ids = (self._TRANSCRIPT_ID, *ids)
+        previous = picker.highlighted_option
+        preferred = previous.id if previous else self._initial_id
+        if (
+            self._initial_id
+            and preferred == self._initial_id
+            and preferred not in ids
+        ):
+            self.notify(f"Terminal {preferred} is closed.")
+            self.dismiss()
+            return None
+        if ids != self._ids:
+            picker.clear_options().add_options(
+                Option(
+                    "Turn commands" if id_ == self._TRANSCRIPT_ID else id_,
+                    id=id_,
+                )
+                for id_ in ids
+            )
+            if ids:
+                picker.highlighted = (
+                    ids.index(preferred) if preferred in ids else len(ids) - 1
+                )
+            self._ids = ids
+        return picker.highlighted_option
+
+    async def _refresh_screen(self) -> None:
+        if self.app.screen is not self:
+            return
+        pane = self.query_one("#terminal-screen", Static)
+        selected = self._refresh_picker()
+        if selected is None or selected.id is None:
+            self._displayed_id = None
+            pane.update("No managed terminal sessions.")
+            return
+        try:
+            if (
+                selected.id == self._TRANSCRIPT_ID
+                and self._transcript is not None
+            ):
+                count = len(self._transcript)
+                if (
+                    self._displayed_id == selected.id
+                    and self._transcript_length == count
+                ):
+                    return
+                frame = "\n\n".join(self._transcript)
+                self._transcript_length = count
+            else:
+                frame = await self.manager.styled_screen(selected.id)
+            content = Text.from_ansi(frame, no_wrap=True, overflow="crop")
+        except KeyError:
+            content = "Terminal session closed."
+        except Exception as error:
+            content = f"Unable to read terminal: {error}"
+        if self.query_one(OptionList).highlighted_option is selected:
+            pane.update(content)
+            if selected.id != self._displayed_id:
+                self._displayed_id = selected.id
+                self.query_one(
+                    "#terminal-viewport", ScrollableContainer
+                ).anchor()
+
+    def action_close(self) -> None:
+        self.dismiss(None)
 
 
 def _markdown_cell(value: object) -> str:

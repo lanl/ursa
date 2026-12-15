@@ -94,9 +94,11 @@ the window.
 
 ## Default tools
 
-The current `ChatAgent` always binds the following tools:
+ChatAgent includes the following tools by default.
 
-- `run_command` — execute shell commands in the workspace with safety checks.
+- `term`, `term_read`, `term_send`, and `term_close` run commands and manage
+  long-running or interactive sessions. Ghostty also supports `term_click`,
+  `term_scroll`, and `term_resize`. See the [terminal tools reference](../reference/terminal.md).
 - `write_code` — write source/text files.
 - `edit_code` — edit existing files.
 - `read_file` — read files, including PDF text extraction support.

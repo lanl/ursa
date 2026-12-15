@@ -2,15 +2,18 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from langchain.chat_models import BaseChatModel
+from langchain_core.runnables import RunnableLambda
 from langgraph.store.memory import InMemoryStore
 
 from tests.tools.utils import (
-    invoke_with_event_recorder,
+    ainvoke_with_event_recorder,
+    ainvoke_with_parent_run,
     invoke_with_parent_run,
     make_runtime,
 )
@@ -39,6 +42,7 @@ def fixed_monotonic_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("URSA_SBX", "0")
     monkeypatch.delenv("URSA_SAFETY_LEVEL", raising=False)
     monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
+    monkeypatch.delenv("URSA_ACCESS_NETWORK", raising=False)
 
 
 def test_no_network_policy_rejects_disabled_sandbox(monkeypatch):
@@ -89,6 +93,10 @@ def _patch_safety_result(
                 captured["prompt"] = prompt
                 return {"is_safe": is_safe, "reason": reason}
 
+            async def ainvoke(self_inner, prompt):
+                captured["prompt"] = prompt
+                return {"is_safe": is_safe, "reason": reason}
+
         return Invoker()
 
     monkeypatch.setattr(
@@ -100,7 +108,7 @@ def _patch_safety_result(
 
 
 @pytest.mark.parametrize("setting, expected", [(None, 600000), ("7200", 7200)])
-def test_run_command_invokes_subprocess_in_workspace(
+async def test_run_command_invokes_subprocess_in_workspace(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel, setting, expected
 ):
     monkeypatch.delenv("URSA_COMMAND_TIMEOUT_SECONDS", raising=False)
@@ -110,6 +118,7 @@ def test_run_command_invokes_subprocess_in_workspace(
     _patch_safety_result(monkeypatch, chat_model, is_safe=True)
 
     def fake_run(*args, **kwargs):
+        recorded["thread"] = threading.get_ident()
         recorded["args"] = args
         recorded["kwargs"] = kwargs
         return SimpleNamespace(stdout="output", stderr="", returncode=0)
@@ -118,8 +127,12 @@ def test_run_command_invokes_subprocess_in_workspace(
     monkeypatch.setattr("ursa.sandbox.linux.subprocess.run", fake_run)
     monkeypatch.setattr("ursa.sandbox.mac.subprocess.run", fake_run)
 
-    result, recorder = invoke_with_event_recorder(
-        run_command.func,
+    caller_thread = threading.get_ident()
+
+    monkeypatch.setattr("ursa.tools.run_command_tool.subprocess.run", fake_run)
+
+    result, recorder = await ainvoke_with_event_recorder(
+        run_command.coroutine,
         "echo hi",
         runtime=make_runtime(
             tmp_path,
@@ -134,6 +147,7 @@ def test_run_command_invokes_subprocess_in_workspace(
     assert Path(recorded["kwargs"]["cwd"]) == tmp_path
     assert recorded["kwargs"]["shell"] is True
     assert recorded["kwargs"]["timeout"] == expected
+    assert recorded["thread"] != caller_thread
     assert events[0] == (
         "ursa_agent_progress",
         {
@@ -183,7 +197,7 @@ def test_run_command_invokes_subprocess_in_workspace(
     assert isinstance(payload["elapsed_ms"], float)
 
 
-def test_run_command_truncates_output(
+async def test_run_command_truncates_output(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     long_stdout = "a" * 200
@@ -209,8 +223,8 @@ def test_run_command_truncates_output(
         ),
     )
 
-    result = invoke_with_parent_run(
-        lambda config: run_command.func(
+    result = await ainvoke_with_parent_run(
+        lambda config: run_command.coroutine(
             "noop",
             runtime=make_runtime(
                 tmp_path,
@@ -234,7 +248,7 @@ def test_run_command_truncates_output(
 
 
 @pytest.mark.parametrize("setting", ["0", "-1", "invalid", "1.5", ""])
-def test_run_command_rejects_invalid_timeout(
+async def test_run_command_rejects_invalid_timeout(
     monkeypatch, tmp_path, chat_model, setting
 ):
     monkeypatch.setenv("URSA_COMMAND_TIMEOUT_SECONDS", setting)
@@ -242,11 +256,13 @@ def test_run_command_rejects_invalid_timeout(
         "ursa.tools.run_command_tool.subprocess.run",
         lambda *args, **kwargs: pytest.fail("Command must not execute"),
     )
-    result = run_command.func("echo hi", make_runtime(tmp_path, llm=chat_model))
+    result = await run_command.coroutine(
+        "echo hi", make_runtime(tmp_path, llm=chat_model)
+    )
     assert "Invalid URSA_COMMAND_TIMEOUT_SECONDS" in result
 
 
-def test_run_command_reports_timeout(monkeypatch, tmp_path, chat_model):
+async def test_run_command_reports_timeout(monkeypatch, tmp_path, chat_model):
     monkeypatch.setenv("URSA_COMMAND_TIMEOUT_SECONDS", "300")
     _patch_safety_result(monkeypatch, chat_model, is_safe=True)
 
@@ -254,8 +270,8 @@ def test_run_command_reports_timeout(monkeypatch, tmp_path, chat_model):
         raise subprocess.TimeoutExpired(query, kwargs["timeout"])
 
     monkeypatch.setattr("ursa.sandbox.base._run_process_group", expire)
-    result = invoke_with_parent_run(
-        lambda config: run_command.func(
+    result = await ainvoke_with_parent_run(
+        lambda config: run_command.coroutine(
             "sleep 999",
             make_runtime(tmp_path, llm=chat_model, config=config),
         )
@@ -263,7 +279,7 @@ def test_run_command_reports_timeout(monkeypatch, tmp_path, chat_model):
     assert "Command timed out after 300 seconds" in result
 
 
-def test_run_command_handles_keyboard_interrupt(
+async def test_run_command_handles_keyboard_interrupt(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     _patch_safety_result(monkeypatch, chat_model, is_safe=True)
@@ -277,8 +293,8 @@ def test_run_command_handles_keyboard_interrupt(
 
     monkeypatch.setattr("ursa.sandbox.mac.subprocess.run", raise_interrupt)
 
-    result = invoke_with_parent_run(
-        lambda config: run_command.func(
+    result = await ainvoke_with_parent_run(
+        lambda config: run_command.coroutine(
             "sleep 1",
             runtime=make_runtime(
                 tmp_path,
@@ -293,7 +309,7 @@ def test_run_command_handles_keyboard_interrupt(
     assert "KeyboardInterrupt:" in result
 
 
-def test_run_command_returns_message_for_unicode_input(
+async def test_run_command_returns_message_for_unicode_input(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     runtime = make_runtime(
@@ -323,14 +339,44 @@ def test_run_command_returns_message_for_unicode_input(
         ),
     )
 
-    result = run_command.func("ls café", runtime)
+    result = await run_command.coroutine("ls café", runtime)
 
     assert result.startswith("Invalid query:")
     assert "U+00E9" in result
     assert "corrected ASCII string" in result
 
 
-def test_run_command_blocks_commands_that_fail_safety_check(
+@pytest.mark.parametrize("use_async", [False, True], ids=["invoke", "ainvoke"])
+@pytest.mark.parametrize(
+    "response", [None, {"is_safe": True}, RuntimeError("model unavailable")]
+)
+async def test_unusable_model_review_blocks_execution(
+    monkeypatch, tmp_path, chat_model, use_async, response
+):
+    def review(prompt):
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    monkeypatch.setattr(
+        type(chat_model),
+        "with_structured_output",
+        lambda self, schema: RunnableLambda(review),
+    )
+    args = {
+        "query": "echo ran > marker",
+        "runtime": make_runtime(tmp_path, llm=chat_model),
+    }
+    result = (
+        await run_command.ainvoke(args)
+        if use_async
+        else run_command.invoke(args)
+    )
+    assert result.startswith("[UNSAFE]") and "Command blocked." in result
+    assert not (tmp_path / "marker").exists()
+
+
+async def test_run_command_blocks_commands_that_fail_safety_check(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     # Force the default safety prompt level so safe_codes appear in the prompt
@@ -366,17 +412,24 @@ def test_run_command_blocks_commands_that_fail_safety_check(
     store.put(("workspace", "safe_codes"), "julia", {})
 
     search_calls = []
-    original_search = InMemoryStore.search
+    original_asearch = InMemoryStore.asearch
 
-    def tracked_search(self, namespace_prefix, /, **kwargs):
+    async def tracked_asearch(self, namespace_prefix, /, **kwargs):
         if self is store:
             search_calls.append((namespace_prefix, kwargs.get("limit")))
-        return original_search(self, namespace_prefix, **kwargs)
+        return await original_asearch(self, namespace_prefix, **kwargs)
 
-    monkeypatch.setattr(InMemoryStore, "search", tracked_search)
+    monkeypatch.setattr(
+        InMemoryStore,
+        "search",
+        lambda *args, **kwargs: pytest.fail(
+            "async safety assessment must not call store.search"
+        ),
+    )
+    monkeypatch.setattr(InMemoryStore, "asearch", tracked_asearch)
 
-    result, recorder = invoke_with_event_recorder(
-        run_command.func,
+    result, recorder = await ainvoke_with_event_recorder(
+        run_command.coroutine,
         "rm -rf important_files",
         runtime=make_runtime(
             tmp_path,
@@ -523,7 +576,7 @@ def test_mac_sandbox_uses_process_group_runner(monkeypatch, tmp_path):
         return expected
 
     monkeypatch.setattr(MacSandbox, "sbx_path", "/usr/bin/sandbox-exec")
-    monkeypatch.setattr("ursa.sandbox.mac._run_process_group", run_group)
+    monkeypatch.setattr("ursa.sandbox.base._run_process_group", run_group)
     sandbox = MacSandbox(
         cwd=tmp_path,
         extra_writable_paths=[],
@@ -545,14 +598,14 @@ def test_mac_sandbox_uses_process_group_runner(monkeypatch, tmp_path):
     }
 
 
-def test_run_command_replaces_undecodable_output(
+async def test_run_command_replaces_undecodable_output(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     _patch_safety_result(monkeypatch, chat_model, is_safe=True)
     (tmp_path / "data.bin").write_bytes(b"ok\xba\xffend")
 
-    result = invoke_with_parent_run(
-        lambda config: run_command.func(
+    result = await ainvoke_with_parent_run(
+        lambda config: run_command.coroutine(
             "cat data.bin",
             runtime=make_runtime(
                 tmp_path,
@@ -567,7 +620,7 @@ def test_run_command_replaces_undecodable_output(
     assert result.startswith("STDOUT:\nok��end")
 
 
-def test_run_command_reports_subprocess_errors(
+async def test_run_command_reports_subprocess_errors(
     monkeypatch, tmp_path: Path, chat_model: BaseChatModel
 ):
     _patch_safety_result(monkeypatch, chat_model, is_safe=True)
@@ -577,8 +630,8 @@ def test_run_command_reports_subprocess_errors(
 
     monkeypatch.setattr("ursa.sandbox.base._run_process_group", raise_error)
 
-    result = invoke_with_parent_run(
-        lambda config: run_command.func(
+    result = await ainvoke_with_parent_run(
+        lambda config: run_command.coroutine(
             "ls",
             runtime=make_runtime(
                 tmp_path,
@@ -665,3 +718,56 @@ def test_fit_streams_keeps_up_to_half_the_budget_for_the_shorter_stream(
     )
 
     assert (stdout.count("A"), stderr.count("B")) == kept
+
+
+def test_execution_agent_runs_command_with_sync_sqlite_and_model(tmp_path):
+    """Exercise the synchronous graph, ToolRuntime injection and safety review."""
+    from langchain_core.language_models.fake_chat_models import (
+        GenericFakeChatModel,
+    )
+    from langchain_core.messages import AIMessage
+
+    from ursa.agents import ExecutionAgent
+
+    safety_prompts = []
+
+    class Model(GenericFakeChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        def with_structured_output(self, schema, **kwargs):
+            def invoke(prompt, config=None):
+                if schema is SafetyAssessment:
+                    safety_prompts.append(prompt)
+                    return {"is_safe": True, "reason": "test"}
+                return {"is_complete": True, "reason": "complete"}
+
+            return SimpleNamespace(invoke=invoke)
+
+    model = Model(
+        messages=iter([
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "run_command",
+                        "args": {"query": "echo sync-ok"},
+                        "id": "sync-command",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="Finished."),
+            AIMessage(content="Summary."),
+        ])
+    )
+    agent = ExecutionAgent(
+        llm=model, workspace=tmp_path, safe_codes=["sync-test-program"]
+    )
+    result = agent.invoke("Run the command.")
+    assert len(safety_prompts) == 1
+    assert "sync-test-program" in safety_prompts[0]
+    message = next(
+        message for message in result["messages"] if message.type == "tool"
+    )
+    assert message.content == "STDOUT:\nsync-ok\n\nSTDERR:\n"

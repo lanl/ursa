@@ -78,9 +78,59 @@ class SandboxError(Exception):
 
 class BaseSandbox(ABC):
     cwd: Path
+    timeout: int
+    shell: str
 
+    @staticmethod
+    def _get_sandbox(
+        cwd: str | Path = ".", timeout: int = 600000, *, tty: str | None = None
+    ) -> "BaseSandbox":
+        """Select the host backend and verify it can enforce its policy."""
+        from ursa.sandbox.linux import LinuxBwrapSandbox
+        from ursa.sandbox.mac import MacSandbox
+
+        workspace = Path(cwd)
+        if (
+            os.getenv("URSA_SBX", "1") != "1"
+            or os.getenv("URSA_SAFETY_LEVEL", "").lower() == "yolo"
+        ):
+            return NoSandbox(workspace, timeout)
+        host = platform.system()
+        backend = {"Darwin": MacSandbox, "Linux": LinuxBwrapSandbox}.get(host)
+        if backend is None:
+            raise SandboxError(
+                f"Unsupported platform {host} for sandboxing. {_disable_sbx_suggestion}"
+            )
+        sandbox = backend(
+            cwd=workspace,
+            timeout=timeout,
+            access_network=os.getenv("URSA_ACCESS_NETWORK", "1") == "1",
+            extra_writable_paths=parse_extra_writable_paths(),
+            tty=tty,
+        )
+        if not sandbox.is_working():
+            raise SandboxError(
+                f"Could not start sandbox: {sandbox.backend}. {_disable_sbx_suggestion}"
+            )
+        return sandbox
+
+    @property
     @abstractmethod
-    def execute(self, cmd: str): ...
+    def argv_prefix(self) -> list[str]:
+        """Arguments to prepend to a program and its arguments."""
+
+    def execute(self, cmd: str) -> subprocess.CompletedProcess[str]:
+        prefix = self.argv_prefix
+        return _run_process_group(
+            [*prefix, self.shell, "-c", cmd] if prefix else cmd,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            shell=not prefix,
+            capture_output=True,
+            timeout=self.timeout,
+            cwd=self.workspace,
+        )
 
     @abstractmethod
     def is_working(self) -> bool: ...
@@ -94,7 +144,7 @@ class BaseSandbox(ABC):
         return str(self.cwd.resolve())
 
 
-def _run_process_group(cmd: str, **kwargs):
+def _run_process_group(cmd: str | list[str], **kwargs):
     """Run a shell command, killing its POSIX process group on interruption."""
     if os.name == "nt":
         return subprocess.run(cmd, check=False, **kwargs)
@@ -129,20 +179,9 @@ class NoSandbox(BaseSandbox):
         self.cwd = cwd
         self.timeout = timeout
 
-    def execute(self, cmd: str):
-        # subprocess.run kills only its direct shell on timeout, leaving the
-        # command's children alive. Give the shell its own process group and
-        # kill the whole group before returning control to the agent.
-        return _run_process_group(
-            cmd,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            shell=True,
-            capture_output=True,
-            timeout=self.timeout,
-            cwd=self.workspace,
-        )
+    @property
+    def argv_prefix(self) -> list[str]:
+        return []
 
     def is_working(self) -> bool:
         return True

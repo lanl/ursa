@@ -27,6 +27,7 @@ from ursa.cli.config import config_file_value, mcp_server_values
 from ursa.cli.one_shot import run_once as run_textual_once  # noqa: F401
 from ursa.cli.runtime import HITL
 from ursa.cli.tui.agent_info import load_agent_details
+from ursa.cli.tui.event_cards.term import TermCard
 from ursa.cli.tui.helpers import (
     COMMAND_CHOICES,
     TokenUsage,
@@ -42,6 +43,7 @@ from ursa.cli.tui.widgets import (
     ModelScreen,
     ModelSelection,
     PromptArea,
+    TermsScreen,
     ThemeScreen,
     ToolMessage,
     WelcomeBanner,
@@ -143,6 +145,7 @@ class UrsaTextualApp(App[None]):
         self._conversation_anchor_started = False
         self._conversation_anchor_transition = False
         self._conversation_anchor_generation = 0
+        self._agent_running = False
 
     def compose(self) -> ComposeResult:
         yield ConversationScroll(
@@ -270,6 +273,14 @@ class UrsaTextualApp(App[None]):
     @on(PromptArea.Submitted)
     async def submit_prompt(self, event: PromptArea.Submitted) -> None:
         prompt_widget = self.query_one(PromptArea)
+        if self._agent_running:
+            self.notify(
+                "Wait for the active turn to finish before submitting "
+                "another prompt. Slash commands remain available.",
+                title="Turn is still running",
+                severity="warning",
+            )
+            return
         prompt_widget.load_text("")
         turn = Turn(event.text, self.hitl.workspace)
         conversation = self.query_one("#conversation", VerticalScroll)
@@ -280,7 +291,7 @@ class UrsaTextualApp(App[None]):
         self.current_turn = turn
         self._turn_navigation_marker = turn.query_one(".events")
         self._update_status("working")
-        prompt_widget.disabled = True
+        self._agent_running = True
         self.run_worker(
             self._run_agent(turn, event.text), exclusive=True, group="agent"
         )
@@ -311,7 +322,7 @@ class UrsaTextualApp(App[None]):
         self.call_after_refresh(self._anchor_conversation_if_overflowing)
         self._turn_navigation_marker = list(turn.query(MessageCard))[-1]
         prompt_widget = self.query_one(PromptArea)
-        prompt_widget.disabled = False
+        self._agent_running = False
         prompt_widget.focus()
         self._update_status("ready")
         if self._quit_after_turn:
@@ -322,8 +333,7 @@ class UrsaTextualApp(App[None]):
 
     def action_cancel_agent(self) -> None:
         """Explain that an active agent cannot be cancelled safely."""
-        prompt = self.query_one(PromptArea)
-        if prompt.disabled:
+        if self._agent_running:
             self.notify(
                 "Cancelling an active turn is not supported. "
                 "Press Ctrl+D to abruptly quit URSA.",
@@ -337,7 +347,7 @@ class UrsaTextualApp(App[None]):
 
     def action_quit(self) -> None:
         """Quit after the active turn, or immediately when idle."""
-        if self.query_one(PromptArea).disabled:
+        if self._agent_running:
             self._quit_after_turn = True
             self.notify(
                 "URSA will quit when the active turn finishes. "
@@ -480,6 +490,7 @@ class UrsaTextualApp(App[None]):
             return [
                 f"{name} — {description}"
                 for name, description in COMMAND_CHOICES.items()
+                if not (self._agent_running and name == "models")
             ]
         workspace = Path(self.hitl.workspace)
         ignored = {".git", ".venv", "__pycache__", "node_modules"}
@@ -511,6 +522,14 @@ class UrsaTextualApp(App[None]):
             )
             return
         if command == "models":
+            if self._agent_running:
+                self.notify(
+                    "Models cannot be changed while a turn is active.",
+                    title="Turn is still running",
+                    severity="warning",
+                )
+                self.query_one(PromptArea).focus()
+                return
             await self.push_screen(
                 ModelScreen(
                     self.hitl.config.inference_providers,
@@ -534,6 +553,9 @@ class UrsaTextualApp(App[None]):
                 callback=self._select_theme,
             )
             return
+        if command == "terms":
+            await self._open_terms()
+            return
         content = {
             "status": self._status_markdown,
             "keymap": self._keymap_markdown,
@@ -552,6 +574,25 @@ class UrsaTextualApp(App[None]):
                 ),
             ),
             callback=lambda _: self.query_one(PromptArea).focus(),
+        )
+
+    @on(TermCard.ViewRequested)
+    async def open_card_terminal(self, event: TermCard.ViewRequested) -> None:
+        await self._open_terms(event.term_id, transcript=event.transcript)
+
+    async def _open_terms(
+        self, term_id: str | None = None, *, transcript: list[str] | None = None
+    ) -> None:
+        from ursa.tools.terminal import term_manager
+
+        def focus_prompt(_: None) -> None:
+            self.query_one(PromptArea).focus()
+
+        await self.push_screen(
+            TermsScreen(
+                term_manager, initial_id=term_id, transcript=transcript
+            ),
+            callback=focus_prompt,
         )
 
     async def _show_agents(self) -> None:
@@ -654,6 +695,8 @@ class UrsaTextualApp(App[None]):
         self.run_worker(apply(), group="model", exclusive=True)
 
     def _status_markdown(self) -> str:
+        from ursa.tools.terminal import term_manager
+
         emb_model_cfg = self.hitl.config.emb_model
         model = self.hitl.initialized_model
         window = model_context_window(model)
@@ -666,6 +709,7 @@ class UrsaTextualApp(App[None]):
             ("Cached tokens", f"{self.cached_tokens:,}"),
             ("Total tokens", f"{self.total_tokens:,}"),
             ("Theme", self.theme),
+            ("Terminal backend", term_manager.backend_status()),
             ("Workspace", str(Path(self.hitl.workspace).resolve())),
             ("Group", str(getattr(self.hitl, "group", None) or "default")),
             ("LLM model", self.hitl.config.llm_model.model),
@@ -839,7 +883,7 @@ class UrsaTextualApp(App[None]):
         self._navigate_turn_markers(1)
 
     async def action_clear_conversation(self) -> None:
-        if self.query_one(PromptArea).disabled:
+        if self._agent_running:
             self.notify(
                 "Clearing the conversation is not allowed while a turn is "
                 "active. Press Ctrl+D to abruptly quit URSA.",

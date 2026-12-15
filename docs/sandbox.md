@@ -1,10 +1,10 @@
 # Sandboxing
 
-URSA now sandboxes commands executed through `run_command` by default on Linux
-and macOS. Commands can write inside the configured workspace and temporary
-storage; other filesystem locations are read-only unless explicitly allowed.
-File reads and network access remain enabled by default. Filesystem sandbox
-restrictions apply to `run_command`; the network policy also controls URSA's
+On Linux and macOS, URSA sandboxes commands launched by `run_command` and
+`term` by default. Commands can write inside the configured workspace and
+temporary storage. Other filesystem locations are read-only unless explicitly
+allowed. File reads and network access remain enabled by default. Filesystem
+restrictions apply to shell commands; the network policy also controls URSA's
 built-in web/search and download tools.
 
 ## Start with sandboxing enabled
@@ -28,13 +28,13 @@ sandboxed commands:
 URSA_NETWORK_ACCESS=0 ursa
 ```
 
-`URSA_NETWORK_ACCESS=0` remains supported as a compatibility alias. Command
-network isolation requires `URSA_SBX=1`; URSA exits with a concise error rather
-than claiming protection when the sandbox is disabled. On Windows, no command
-sandbox is currently implemented, so either network-policy variable set to `0`
-is rejected with platform-specific guidance. `URSA_SAFETY_LEVEL=yolo` is also
-incompatible because it disables the sandbox; use `none` to skip model safety
-checks while retaining sandbox isolation.
+`URSA_ACCESS_NETWORK=0` is accepted as a compatibility alias for
+`URSA_NETWORK_ACCESS=0`. Shell command network isolation requires `URSA_SBX=1`;
+URSA exits with a concise error rather than claiming protection when the sandbox
+is disabled. On Windows, no command sandbox is currently implemented, so either
+network-policy variable set to `0` is rejected with platform-specific guidance.
+`URSA_SAFETY_LEVEL=yolo` is also incompatible because it disables the sandbox;
+use `none` to skip model safety checks while retaining sandbox isolation.
 
 Allow writes to additional existing directories, such as a package cache or
 shared output folder:
@@ -57,8 +57,8 @@ URSA_SAFETY_LEVEL=none URSA_SBX=1 ursa
 
 `URSA_SAFETY_LEVEL=yolo` disables both safety checks and sandboxing.
 
-If the backend is missing or cannot start, command execution raises an error
-instead of silently running without a sandbox. Check `PATH` and, on Linux,
+If the backend is missing or cannot start, shell command execution raises an
+error instead of silently running without a sandbox. Check `PATH` and, on Linux,
 whether user namespaces are allowed; some HPC systems disable them. Windows
 sandboxing is not implemented.
 
