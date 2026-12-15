@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 from langchain.chat_models import BaseChatModel
+from langchain_core.runnables import RunnableLambda
 from langgraph.store.memory import InMemoryStore
 
 from tests.tools.utils import (
@@ -297,6 +298,36 @@ async def test_run_command_returns_message_for_unicode_input(
     assert result.startswith("Invalid query:")
     assert "U+00E9" in result
     assert "corrected ASCII string" in result
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["invoke", "ainvoke"])
+@pytest.mark.parametrize(
+    "response", [None, {"is_safe": True}, RuntimeError("model unavailable")]
+)
+async def test_unusable_model_review_blocks_execution(
+    monkeypatch, tmp_path, chat_model, use_async, response
+):
+    def review(prompt):
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    monkeypatch.setattr(
+        type(chat_model),
+        "with_structured_output",
+        lambda self, schema: RunnableLambda(review),
+    )
+    args = {
+        "query": "echo ran > marker",
+        "runtime": make_runtime(tmp_path, llm=chat_model),
+    }
+    result = (
+        await run_command.ainvoke(args)
+        if use_async
+        else run_command.invoke(args)
+    )
+    assert result.startswith("[UNSAFE]") and "Command blocked." in result
+    assert not (tmp_path / "marker").exists()
 
 
 async def test_run_command_blocks_commands_that_fail_safety_check(

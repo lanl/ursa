@@ -1,7 +1,9 @@
+import pytest
 from langchain_core.runnables import Runnable, RunnableBinding
 from pydantic import BaseModel, Field
 
 from ursa.util.structured_output import (
+    StructuredOutputError,
     StructuredOutputResult,
     _preferred_methods,
     ainvoke_structured,
@@ -57,6 +59,53 @@ async def test_ainvoke_structured_uses_async_model_interface_only():
     assert result.reason == "async worked"
     assert llm.invocations == []
     assert llm.async_invocations == [("prompt", {})]
+
+
+async def test_ainvoke_structured_repairs_invalid_output():
+    llm = FakeLLM([
+        {"raw": "broken", "parsed": None, "parsing_error": "bad JSON"},
+        {"raw": "fixed", "parsed": {"ok": True, "reason": "repaired"}},
+    ])
+
+    result = await ainvoke_structured(
+        llm,
+        ExampleSchema,
+        "prompt",
+        methods=(None,),
+        include_raw=True,
+        repair=1,
+    )
+
+    assert isinstance(result, StructuredOutputResult)
+    assert result.parsed == ExampleSchema(ok=True, reason="repaired")
+    assert result.raw == "fixed"
+    assert [attempt.raw for attempt in result.attempts] == ["broken"]
+    original, repair = llm.async_invocations
+    assert original == ("prompt", {})
+    assert "bad JSON" in repair[0][1].content
+
+
+async def test_ainvoke_structured_validates_the_fallback():
+    result = await ainvoke_structured(
+        FakeLLM([None, None]),
+        ExampleSchema,
+        "prompt",
+        fallback={"ok": False, "reason": "review unavailable"},
+    )
+    assert isinstance(result, ExampleSchema)
+    assert result == ExampleSchema(ok=False, reason="review unavailable")
+
+
+async def test_ainvoke_structured_reports_exhausted_retries():
+    llm = FakeLLM([RuntimeError("unavailable"), None])
+    with pytest.raises(StructuredOutputError) as failure:
+        await ainvoke_structured(
+            llm, ExampleSchema, "prompt", methods=(None,), repair=1
+        )
+
+    initial, repair = failure.value.attempts
+    assert "unavailable" in initial.error and initial.repair_index is None
+    assert "None" in repair.error and repair.repair_index == 1
 
 
 def test_invoke_structured_retries_function_calling_after_none():
