@@ -1,8 +1,6 @@
 import asyncio
 import os
-import platform
 import subprocess
-from pathlib import Path
 
 from langchain.tools import ToolRuntime
 from langchain_core.tools import StructuredTool
@@ -12,14 +10,7 @@ from ursa.agents.base import AgentContext
 from ursa.prompt_library.safety_prompts import (
     get_safety_prompt,
 )
-from ursa.sandbox import (
-    LinuxBwrapSandbox,
-    MacSandbox,
-    NoSandbox,
-    SandboxError,
-    _disable_sbx_suggestion,
-    parse_extra_writable_paths,
-)
+from ursa.sandbox import BaseSandbox
 from ursa.util.events import ToolEvents
 from ursa.util.rendering import event_artifact
 from ursa.util.structured_output import ainvoke_structured, invoke_structured
@@ -124,8 +115,8 @@ def _command_settings(query: str) -> tuple[str, int] | str:
 def _run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     """Execute a shell command in the workspace and return its combined output.
 
-    Runs the specified command using subprocess.run in the given workspace
-    directory, captures stdout and stderr, enforces a maximum character budget,
+    Runs the specified command using the platform sandbox, captures stdout
+    and stderr, enforces a maximum character budget,
     and formats both streams into a single string. KeyboardInterrupt during
     execution is caught and reported.
 
@@ -145,7 +136,7 @@ def _run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     query, timeout = settings
     level = os.getenv("URSA_SAFETY_LEVEL", "default")
     result = assess_command_safety_sync(query, runtime, level=level)
-    return _execute_command(query, runtime, timeout, level, result)
+    return _execute_command(query, runtime, timeout, result)
 
 
 async def _arun_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
@@ -156,7 +147,7 @@ async def _arun_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     level = os.getenv("URSA_SAFETY_LEVEL", "default")
     result = await assess_command_safety(query, runtime, level=level)
     return await asyncio.to_thread(
-        _execute_command, query, runtime, timeout, level, result
+        _execute_command, query, runtime, timeout, result
     )
 
 
@@ -171,10 +162,8 @@ def _execute_command(
     query: str,
     runtime: ToolRuntime[AgentContext],
     timeout: int,
-    prompt_level: str,
     safety_result: SafetyAssessment,
 ) -> str:
-    workspace_dir = Path(runtime.context.workspace)
     events = ToolEvents.from_runtime("run_command", runtime)
     if not safety_result.is_safe:
         tool_response = f"[UNSAFE] That command `{query}` was deemed unsafe and cannot be run.\nFor reason: {safety_result.reason}"
@@ -202,53 +191,11 @@ def _execute_command(
             error="Command interrupted",
             query=query,
         ) as span:
-            access_network = os.getenv("URSA_ACCESS_NETWORK", "1") == "1"
-            enable_sbx = os.getenv("URSA_SBX", "1") == "1"
-            extra_writable_paths = parse_extra_writable_paths(
-                "URSA_EXTRA_WRITABLE_PATHS"
+            assert isinstance(runtime.context, AgentContext)
+            sandbox = BaseSandbox._get_sandbox(
+                runtime.context.workspace, timeout
             )
-            match (pf := platform.system()), prompt_level.lower(), enable_sbx:
-                # NOTE:
-                # * No sandbox if URSA_SAFETY_LEVEL=yolo or URSA_SBX=0
-                # * To use sandbox but disable safety checks,
-                #   set URSA_SAFETY_LEVEL=none, URSA_SBX=1 (default)
-                case _, "yolo", _:
-                    sbx = NoSandbox(cwd=workspace_dir, timeout=timeout)
-                case _, _, 0:
-                    sbx = NoSandbox(cwd=workspace_dir, timeout=timeout)
-                case "Linux", _, 1:
-                    sbx = LinuxBwrapSandbox(
-                        cwd=workspace_dir,
-                        access_network=access_network,
-                        extra_writable_paths=extra_writable_paths,
-                        timeout=timeout,
-                    )
-                case "Darwin", _, 1:
-                    sbx = MacSandbox(
-                        cwd=workspace_dir,
-                        access_network=access_network,
-                        extra_writable_paths=extra_writable_paths,
-                        timeout=timeout,
-                    )
-                case "Windows", _, 1:
-                    # TODO: Implement WindowsSandbox
-                    raise SandboxError(
-                        f"Unsupported platform {pf} for sandboxing. "
-                        + _disable_sbx_suggestion
-                    )
-                case _, _, _:
-                    raise SandboxError(
-                        f"Unsupported platform {pf} for sandboxing."
-                        + _disable_sbx_suggestion
-                    )
-
-            if not sbx.is_working():
-                raise SandboxError(
-                    f"Could not start sandbox: {sbx.backend}. "
-                    + _disable_sbx_suggestion
-                )
-
-            result = sbx.execute(query)
+            result = sandbox.execute(query)
             stdout, stderr = result.stdout, result.stderr
             stdout = stdout.encode("utf-8", errors="ignore").decode("utf-8")
             stderr = stderr.encode("utf-8", errors="ignore").decode("utf-8")

@@ -499,7 +499,7 @@ def test_mac_sandbox_uses_process_group_runner(monkeypatch, tmp_path):
         return expected
 
     monkeypatch.setattr(MacSandbox, "sbx_path", "/usr/bin/sandbox-exec")
-    monkeypatch.setattr("ursa.sandbox.mac._run_process_group", run_group)
+    monkeypatch.setattr("ursa.sandbox.base._run_process_group", run_group)
     sandbox = MacSandbox(
         cwd=tmp_path,
         extra_writable_paths=[],

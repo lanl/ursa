@@ -8,7 +8,6 @@ from ursa.sandbox.base import (
     BaseSandbox,
     SandboxError,
     _disable_sbx_suggestion,
-    _run_process_group,
 )
 
 _sandbox_exec_args_template = """
@@ -101,19 +100,10 @@ class MacSandbox(BaseSandbox):
             and "Operation not permitted" in result.stderr
         )
 
-    def execute(self, cmd: str):
+    @property
+    def argv_prefix(self) -> list[str]:
         if self.sbx_path is None:
             raise SandboxError(
                 f"sandbox-exec not on path. {_disable_sbx_suggestion}"
             )
-
-        return _run_process_group(
-            [self.sbx_path, *self.args, "--", self.shell, "-c", cmd],
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            shell=False,
-            capture_output=True,
-            timeout=self.timeout,
-            cwd=self.workspace,
-        )
+        return [self.sbx_path, *self.args, "--"]

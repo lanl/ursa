@@ -1,3 +1,4 @@
+from ursa.sandbox.base import BaseSandbox as BaseSandbox
 from ursa.sandbox.base import NoSandbox as NoSandbox
 from ursa.sandbox.base import SandboxError as SandboxError
 from ursa.sandbox.base import _disable_sbx_suggestion as _disable_sbx_suggestion
