@@ -47,7 +47,7 @@ from ursa.util.mcp import (
 from ursa.util.mcp import (
     serialize_server_parameters as dump_mcp,
 )
-from ursa.util.secrets import KEYRING_SERVICE, SecretReference, SecretTemplate
+from ursa.util.secrets import KEYRING_SERVICE, SecretReference
 
 CUSTOM_PROVIDER_URL = "__ursa_custom_provider_url__"
 PROVIDER_DEFAULT_URL = "__ursa_provider_default_url__"
@@ -87,10 +87,10 @@ def _quiet(callback: Callable[..., Any], *args: Any) -> Any:
     return None
 
 
-def _auth(config: ServerParameters) -> tuple[str, SecretTemplate | None]:
+def _auth(config: ServerParameters) -> tuple[str, SecretReference | None]:
     headers = getattr(config, "headers", None) or {}
     for header, value in headers.items():
-        if isinstance(value, SecretTemplate):
+        if isinstance(value, SecretReference):
             return str(header), value
     return "Authorization", None
 
@@ -138,9 +138,16 @@ EntryValues = tuple[dict[str, Any], CredentialValue]
 
 
 class ApiKeyEntry(Vertical):
-    def __init__(self, prefix: str, subject: str) -> None:
+    def __init__(
+        self,
+        prefix: str,
+        subject: str,
+        *,
+        on_change: Callable[[], None] | None = None,
+    ) -> None:
         super().__init__(id=f"{prefix}-api-key", classes="api-key-entry")
         self.prefix, self.subject, self.entry_name = prefix, subject, ""
+        self._on_change = on_change
         self._key_help = f"Used to authenticate with the {subject}."
         self.known: list[str] = []
         self.loaded: str | None = None
@@ -343,13 +350,18 @@ class ApiKeyEntry(Vertical):
     def source_changed(self, event: Select.Changed) -> None:
         self._default_source = event.value == self.entry_name
         self._source(event.value)
+        if self._on_change is not None:
+            self._on_change()
 
     @on(Input.Changed)
     def key_changed(self, event: Input.Changed) -> None:
         if event.input.id == f"{self.prefix}-env-contents":
             event.stop()
-        elif self.query_one(".credential-source", Select).value == API_KEY_ENV:
+            return
+        if self.query_one(".credential-source", Select).value == API_KEY_ENV:
             self._refresh_env()
+        if self._on_change is not None:
+            self._on_change()
 
     @on(Checkbox.Changed)
     def show_changed(self, event: Checkbox.Changed) -> None:
@@ -456,7 +468,11 @@ class EntryDraftEditor(Vertical):
             ),
             classes="provider-url-row" + (" custom-url" if custom else ""),
         )
-        yield ApiKeyEntry(f"{self.prefix}-key", "inference provider")
+        yield ApiKeyEntry(
+            f"{self.prefix}-key",
+            "inference provider",
+            on_change=self._credential_changed,
+        )
 
     def _mcp_fields(self) -> ComposeResult:
         kind = self._values.get("transport", "streamable_http")
@@ -474,7 +490,11 @@ class EntryDraftEditor(Vertical):
         yield Vertical(
             self._help("url", "Server URL"),
             Input(value=self._values.get("url", ""), id=f"{self.prefix}-url"),
-            ApiKeyEntry(f"{self.prefix}-token", "MCP server"),
+            ApiKeyEntry(
+                f"{self.prefix}-token",
+                "MCP server",
+                on_change=self._credential_changed,
+            ),
             classes="mcp-remote-fields" if kind != "stdio" else "hidden",
         )
         yield Vertical(
@@ -615,6 +635,12 @@ class EntryDraftEditor(Vertical):
         self.yaml_editor.set_text(
             yaml.safe_dump(values, sort_keys=False, allow_unicode=True)
         )
+
+    def _credential_changed(self) -> None:
+        if self._syncing:
+            return
+        self._write_yaml_from_form()
+        self.post_message(self.Changed(self))
 
     def _validate_yaml(self, *, update_controls: bool = True) -> None:
         parsed = self._validated(lambda: self._parse(self._yaml_values()))

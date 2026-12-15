@@ -40,7 +40,7 @@ async def await_event(
     description: str = "event",
     timeout: float = UI_TIMEOUT,
 ) -> None:
-    """Wait for a threading or asyncio event while pumping Textual."""
+    """Wait for an event while pumping Textual."""
     await eventually(
         pilot,
         event.is_set,
@@ -97,19 +97,4 @@ async def await_workers(
     except TimeoutError as exc:
         raise AssertionError(
             f"Timed out after {timeout:g}s waiting for workers"
-        ) from exc
-
-
-async def await_animations(
-    pilot: Pilot[Any],
-    *,
-    timeout: float = UI_TIMEOUT,
-) -> None:
-    """Wait for current and scheduled Textual animations to complete."""
-    try:
-        async with asyncio.timeout(timeout):
-            await pilot.wait_for_scheduled_animations()
-    except TimeoutError as exc:
-        raise AssertionError(
-            f"Timed out after {timeout:g}s waiting for animations"
         ) from exc

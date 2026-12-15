@@ -1,10 +1,9 @@
 import shutil
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage
+
+from tests.agents.utils import ToolReadyFakeChatModel, message_stream
 
 if shutil.which("git") is None:
     pytest.skip(
@@ -24,24 +23,90 @@ except (ImportError, ModuleNotFoundError) as exc:
     )
 
 
-class ToolReadyFakeChatModel(GenericFakeChatModel):
-    def bind_tools(self, tools, **kwargs):
-        return self
+@pytest.fixture
+def agent_factory(tmpdir):
+    chat_model = ToolReadyFakeChatModel(messages=message_stream("ok"))
+    workspace = Path(str(tmpdir))
+
+    def create(factory, **kwargs):
+        return factory(llm=chat_model, **kwargs, workspace=workspace)
+
+    return create
 
 
-def _message_stream(content: str) -> Iterator[AIMessage]:
-    while True:
-        yield AIMessage(content=content)
+@pytest.mark.parametrize("go", [True, False])
+def test_git_agent_language_tools(agent_factory, go):
+    """Both agents keep Git tools; only the Go agent adds its language tools."""
+    agent = agent_factory(GitGoAgent if go else GitAgent)
+    tool_names = set(agent.tools.keys())
+    assert "git_status" in tool_names
+    assert "git_diff" in tool_names
+    assert "git_commit" in tool_names
+    assert "git_add" in tool_names
+    assert "git_switch" in tool_names
+    assert "git_create_branch" in tool_names
+    assert "git_log" in tool_names
+    assert "git_ls_files" in tool_names
+    if go:
+        assert "go_build" in tool_names
+        assert "go_test" in tool_names
+        assert "go_vet" in tool_names
+        assert "go_mod_tidy" in tool_names
+        assert "golangci_lint" in tool_names
+        assert "gofmt_files" in tool_names
+    else:
+        assert "go_build" not in tool_names
+        assert "go_test" not in tool_names
+        assert "gofmt_files" not in tool_names
+        assert "golangci_lint" not in tool_names
+    assert "run_command" not in tool_names
+    assert "run_web_search" not in tool_names
+    if go:
+        assert "run_osti_search" not in tool_names
+        assert "run_arxiv_search" not in tool_names
+        assert "go" in agent.safe_codes
 
 
-@pytest.fixture(autouse=True)
+def test_make_git_agent_go_matches_git_go_agent(agent_factory):
+    """make_git_agent(language='go') should produce the same tool set as GitGoAgent."""
+    go_agent = agent_factory(GitGoAgent)
+    factory_agent = agent_factory(make_git_agent, language="go")
+
+    assert set(go_agent.tools.keys()) == set(factory_agent.tools.keys())
+    assert go_agent.safe_codes == factory_agent.safe_codes
+
+
+@pytest.mark.parametrize("language", ["generic", "rust"])
+def test_make_git_agent_language_fallback(agent_factory, language):
+    """Generic and unknown languages both produce a Git-only agent."""
+    agent = agent_factory(make_git_agent, language=language)
+
+    tool_names = set(agent.tools.keys())
+    assert "git_status" in tool_names
+    assert "go_build" not in tool_names
+
+
+def test_make_git_agent_explicit_tools_bypass_registry(agent_factory):
+    """make_git_agent accepts explicit tools/prompt/safe_codes, bypassing registry."""
+    agent = agent_factory(
+        make_git_agent,
+        language="adoc",  # Not in registry
+        safe_codes=["asciidoc", "podman"],  # Explicit safe codes
+    )
+
+    # Should be git-only (adoc not in registry), but with custom safe codes
+    assert agent.safe_codes == {"asciidoc", "podman"}
+    tool_names = set(agent.tools.keys())
+    assert "git_status" in tool_names
+
+
 def enable_network_for_existing_tests(monkeypatch):
     monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
 
 
 def test_git_agents_are_disabled_by_no_network_policy(monkeypatch, tmpdir):
     monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
-    chat_model = ToolReadyFakeChatModel(messages=_message_stream("ok"))
+    chat_model = ToolReadyFakeChatModel(messages=message_stream("ok"))
 
     for agent_type in (GitAgent, GitGoAgent):
         with pytest.raises(
@@ -52,7 +117,7 @@ def test_git_agents_are_disabled_by_no_network_policy(monkeypatch, tmpdir):
 
 
 def test_git_go_agent_tools(tmpdir):
-    chat_model = ToolReadyFakeChatModel(messages=_message_stream("ok"))
+    chat_model = ToolReadyFakeChatModel(messages=message_stream("ok"))
     workspace = Path(str(tmpdir))
     agent = GitGoAgent(llm=chat_model, workspace=workspace)
 
@@ -85,7 +150,7 @@ def test_git_go_agent_tools(tmpdir):
 
 def test_git_agent_generic_has_only_git_tools(tmpdir):
     """GitAgent with no language tools should only have git tools."""
-    chat_model = ToolReadyFakeChatModel(messages=_message_stream("ok"))
+    chat_model = ToolReadyFakeChatModel(messages=message_stream("ok"))
     workspace = Path(str(tmpdir))
     agent = GitAgent(llm=chat_model, workspace=workspace)
 
@@ -109,23 +174,9 @@ def test_git_agent_generic_has_only_git_tools(tmpdir):
     assert "run_web_search" not in tool_names
 
 
-def test_make_git_agent_go_matches_git_go_agent(tmpdir):
-    """make_git_agent(language='go') should produce the same tool set as GitGoAgent."""
-    chat_model = ToolReadyFakeChatModel(messages=_message_stream("ok"))
-    workspace = Path(str(tmpdir))
-
-    go_agent = GitGoAgent(llm=chat_model, workspace=workspace)
-    factory_agent = make_git_agent(
-        llm=chat_model, language="go", workspace=workspace
-    )
-
-    assert set(go_agent.tools.keys()) == set(factory_agent.tools.keys())
-    assert go_agent.safe_codes == factory_agent.safe_codes
-
-
 def test_make_git_agent_generic(tmpdir):
     """make_git_agent(language='generic') should produce a git-only agent."""
-    chat_model = ToolReadyFakeChatModel(messages=_message_stream("ok"))
+    chat_model = ToolReadyFakeChatModel(messages=message_stream("ok"))
     workspace = Path(str(tmpdir))
 
     agent = make_git_agent(
@@ -139,7 +190,7 @@ def test_make_git_agent_generic(tmpdir):
 
 def test_make_git_agent_unknown_language_defaults_to_git_only(tmpdir):
     """make_git_agent with an unknown language should fall back to git-only."""
-    chat_model = ToolReadyFakeChatModel(messages=_message_stream("ok"))
+    chat_model = ToolReadyFakeChatModel(messages=message_stream("ok"))
     workspace = Path(str(tmpdir))
 
     agent = make_git_agent(llm=chat_model, language="rust", workspace=workspace)
@@ -149,22 +200,3 @@ def test_make_git_agent_unknown_language_defaults_to_git_only(tmpdir):
     assert "git_status" in tool_names
     # Should not have language-specific tools
     assert "go_build" not in tool_names
-
-
-def test_make_git_agent_explicit_tools_bypass_registry(tmpdir):
-    """make_git_agent accepts explicit tools/prompt/safe_codes, bypassing registry."""
-    chat_model = ToolReadyFakeChatModel(messages=_message_stream("ok"))
-    workspace = Path(str(tmpdir))
-
-    # Create agent with explicit safe codes for a hypothetical "adoc" language
-    agent = make_git_agent(
-        llm=chat_model,
-        language="adoc",  # Not in registry
-        safe_codes=["asciidoc", "podman"],  # Explicit safe codes
-        workspace=workspace,
-    )
-
-    # Should be git-only (adoc not in registry), but with custom safe codes
-    assert agent.safe_codes == {"asciidoc", "podman"}
-    tool_names = set(agent.tools.keys())
-    assert "git_status" in tool_names

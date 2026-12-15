@@ -165,15 +165,24 @@ def _validate_network_policy_or_exit() -> None:
         raise SystemExit(2) from None
 
 
-def _initialize_hitl(config: UrsaConfig):
+def _initialize_runtime(
+    config: UrsaConfig, *, unlock_keychain_first: bool = False
+):
     """Create the runtime and report its contextual validation error cleanly."""
-    from ursa.cli.runtime import HITL
+    from ursa.runtime import AgentRuntime
 
+    if unlock_keychain_first:
+        from ursa.util.secrets import unlock_keychain
+
+        unlock_keychain(config)
     try:
-        return HITL(config)
+        runtime = AgentRuntime(config)
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
         raise SystemExit(2) from None
+    if unlock_keychain_first:
+        runtime._ursa_keychain_unlocked = True
+    return runtime
 
 
 def _apply_legacy_name_env(cfg, overrides) -> None:
@@ -229,68 +238,43 @@ def main(args=None):
         case "list-groups":
             list_groups()
             return
-        case "create-group":
-            cmd_config = cfg.get(subcommand, None)
-            create_group(cmd_config.group_name, cmd_config.config_file)
-            return
-        case "delete-group":
-            cmd_config = cfg.get(subcommand, None)
-            delete_group(cmd_config.group_name)
-            return
-        case "show-group":
-            cmd_config = cfg.get(subcommand, None)
-            show_group(cmd_config.group_name)
-            return
-        case "update-group":
-            cmd_config = cfg.get(subcommand, None)
-            update_group(cmd_config.group_name, cmd_config.config_file)
-            return
-        case "list-agents":
-            cmd_config = cfg.get(subcommand, None)
-            list_agents(cmd_config.group)
-            return
-        case "show-agent":
-            cmd_config = cfg.get(subcommand, None)
-            show_agent(cmd_config.name, cmd_config.group)
-            return
-        case "delete-agent":
-            cmd_config = cfg.get(subcommand, None)
-            delete_agent(cmd_config.name, cmd_config.group)
-            return
-        case "save-agent":
-            cmd_config = cfg.get(subcommand, None)
-            save_agent(cmd_config.name, cmd_config.group)
-            return
-        case "history":
-            cmd_config = cfg.get(subcommand, None)
-            history(cmd_config.name, cmd_config.group, cmd_config.mode)
-            return
+    management_commands = {
+        "create-group": lambda command: create_group(
+            command.group_name, command.config_file
+        ),
+        "delete-group": lambda command: delete_group(command.group_name),
+        "show-group": lambda command: show_group(command.group_name),
+        "update-group": lambda command: update_group(
+            command.group_name, command.config_file
+        ),
+        "list-agents": lambda command: list_agents(command.group),
+        "show-agent": lambda command: show_agent(command.name, command.group),
+        "delete-agent": lambda command: delete_agent(
+            command.name, command.group
+        ),
+        "save-agent": lambda command: save_agent(command.name, command.group),
+        "history": lambda command: history(
+            command.name, command.group, command.mode
+        ),
+        "copy-agent": lambda command: copy_agent(
+            command.name,
+            command.source_agent,
+            command.group,
+            command.from_group,
+        ),
+        "share-agent": lambda command: share_agent(
+            command.name, command.group, command.no_checkpoint
+        ),
+        "import-agent": lambda command: import_agent(
+            command.archive_file, command.group, command.name
+        ),
+    }
+    if handler := management_commands.get(subcommand):
+        handler(cfg.get(subcommand, None))
+        return
 
-        case "copy-agent":
-            cmd_config = cfg.get(subcommand, None)
-            copy_agent(
-                cmd_config.name,
-                cmd_config.source_agent,
-                cmd_config.group,
-                cmd_config.from_group,
-            )
-            return
-        case "share-agent":
-            cmd_config = cfg.get(subcommand, None)
-            share_agent(
-                cmd_config.name, cmd_config.group, cmd_config.no_checkpoint
-            )
-            return
-        case "import-agent":
-            cmd_config = cfg.get(subcommand, None)
-            import_agent(
-                cmd_config.archive_file, cmd_config.group, cmd_config.name
-            )
-            return
-
-    if subcommand in RAG_METADATA_COMMANDS:
-        if handle_rag_command(cfg):
-            return
+    if subcommand in RAG_METADATA_COMMANDS and handle_rag_command(cfg):
+        return
 
     if subcommand in RAG_COMMANDS:
         cmd_config = cfg.get(subcommand, None)
@@ -330,12 +314,16 @@ def main(args=None):
         case None:
             from ursa.cli.tui.app import run_textual
 
-            hitl = _initialize_hitl(ursa_config)
-            run_textual(hitl)
+            runtime = _initialize_runtime(
+                ursa_config, unlock_keychain_first=True
+            )
+            run_textual(runtime)
 
         case "mcp-server":
-            hitl = _initialize_hitl(ursa_config)
-            mcp = hitl.as_mcp_server()
+            runtime = _initialize_runtime(
+                ursa_config, unlock_keychain_first=True
+            )
+            mcp = runtime.as_mcp_server()
 
             run_kwargs = {
                 "transport": cmd_config.transport,
@@ -346,10 +334,12 @@ def main(args=None):
                 run_kwargs["port"] = cmd_config.port
             mcp.run(**run_kwargs)
         case "exec":
-            from ursa.cli.one_shot import run_once
+            from ursa.cli.tui.app import prompt_agent_once
 
-            hitl = _initialize_hitl(ursa_config)
-            run_once(hitl, cmd_config.prompt)
+            runtime = _initialize_runtime(
+                ursa_config, unlock_keychain_first=True
+            )
+            prompt_agent_once(runtime, cmd_config.prompt)
         case _:
             logging.error(f"Unknown subcommand {subcommand}")
             raise NotImplementedError

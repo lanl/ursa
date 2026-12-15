@@ -11,6 +11,12 @@ from langchain.chat_models import BaseChatModel
 from langchain_core.runnables import RunnableLambda
 from langgraph.store.memory import InMemoryStore
 
+from tests.event_fixtures import (
+    FIXED_MONOTONIC_TIMESTAMP_NS,
+)
+from tests.event_fixtures import (
+    fixed_monotonic_timestamp as fixed_monotonic_timestamp,
+)
 from tests.tools.utils import (
     ainvoke_with_event_recorder,
     ainvoke_with_parent_run,
@@ -28,15 +34,9 @@ from ursa.tools.run_command_tool import (
     run_command,
 )
 
-FIXED_MONOTONIC_TIMESTAMP_NS = 123456789
-
 
 @pytest.fixture(autouse=True)
-def fixed_monotonic_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        "ursa.util.events.monotonic_ns",
-        lambda: FIXED_MONOTONIC_TIMESTAMP_NS,
-    )
+def isolate_command_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     # These tests exercise command handling independently of host sandbox
     # availability; sandbox backends have their own behavior.
     monkeypatch.setenv("URSA_SBX", "0")
@@ -88,16 +88,15 @@ def _patch_safety_result(
     def fake_with_structured_output(self, schema):
         captured["schema"] = schema
 
-        class Invoker:
-            def invoke(self_inner, prompt):
-                captured["prompt"] = prompt
-                return {"is_safe": is_safe, "reason": reason}
+        def invoke(prompt):
+            captured["prompt"] = prompt
+            return {"is_safe": is_safe, "reason": reason}
 
-            async def ainvoke(self_inner, prompt):
-                captured["prompt"] = prompt
-                return {"is_safe": is_safe, "reason": reason}
+        async def ainvoke(prompt):
+            captured["prompt"] = prompt
+            return {"is_safe": is_safe, "reason": reason}
 
-        return Invoker()
+        return SimpleNamespace(invoke=invoke, ainvoke=ainvoke)
 
     monkeypatch.setattr(
         chat_model.__class__,

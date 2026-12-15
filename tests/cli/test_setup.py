@@ -275,7 +275,9 @@ async def test_env_credential_preview(
         await eventually(
             pilot,
             lambda: yaml.safe_load(editor.query_one(TextArea).text)["api_key"]
-            == {"env": "SETUP_OTHER_KEY"},
+            == SecretReference(env="SETUP_OTHER_KEY").model_dump(
+                exclude_none=True
+            ),
             description="the YAML to reference the new environment variable",
         )
         raw = editor.query_one(TextArea).text
