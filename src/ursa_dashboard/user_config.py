@@ -80,6 +80,50 @@ def default_config_path() -> Path:
     )
 
 
+def starter_config_from_dashboard_settings(
+    settings: dict[str, Any],
+) -> dict[str, Any]:
+    """Seed first-run config editing from legacy dashboard settings."""
+    providers: dict[str, dict[str, Any]] = {}
+
+    def model(section_name: str) -> dict[str, Any] | None:
+        section = settings.get(section_name) or {}
+        model_name = str(section.get("model") or "").strip()
+        if not model_name:
+            return None
+        provider_name = str(
+            section.get("inference_provider")
+            or f"legacy_dashboard_{section_name}"
+        )
+        provider = providers.setdefault(provider_name, {})
+        if section.get("base_url"):
+            provider["base_url"] = section["base_url"]
+        if ":" in model_name:
+            provider.setdefault("model_provider", model_name.split(":", 1)[0])
+        if section.get("credential_source") == "environment" and section.get(
+            "api_key_env"
+        ):
+            provider["api_key"] = {"env": section["api_key_env"]}
+        elif section.get("credential_source") == "keyring" and section.get(
+            "api_key_keyring"
+        ):
+            provider["api_key"] = {"keyring": section["api_key_keyring"]}
+        return {
+            "model": model_name,
+            "inference_provider": provider_name,
+            **deepcopy(section.get("model_kwargs") or {}),
+        }
+
+    llm = model("llm")
+    if llm is None:
+        return deepcopy(STARTER_CONFIG)
+    return {
+        "inference_providers": providers,
+        "llm_model": llm,
+        "emb_model": model("embedding"),
+    }
+
+
 def _revision(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
@@ -133,17 +177,25 @@ class UserConfigStore:
         group: str,
         credential_store: CredentialStore,
         path: Path | None = None,
+        starter_config: dict[str, Any] | None = None,
+        legacy_secrets: dict[str, str] | None = None,
+        legacy_migration_failures: set[str] | None = None,
     ):
         self.path = path or default_config_path()
         self.group = group
         self.credentials = credential_store
+        self.starter_config = deepcopy(starter_config or STARTER_CONFIG)
+        self.legacy_secrets = dict(legacy_secrets or {})
+        self.legacy_migration_failures = set(legacy_migration_failures or set())
         self.lock = RLock()
 
     def _read(self) -> tuple[bytes, dict[str, Any]]:
         content = self.path.read_bytes() if self.path.exists() else b""
         try:
             data = (
-                yaml.safe_load(content) if content else deepcopy(STARTER_CONFIG)
+                yaml.safe_load(content)
+                if content
+                else deepcopy(self.starter_config)
             )
         except yaml.YAMLError as exc:
             raise ValueError(
@@ -166,19 +218,38 @@ class UserConfigStore:
                     if isinstance(ref, dict)
                     else raw.get("api_key_env")
                 )
+                migration_failed = (
+                    not content and name in self.legacy_migration_failures
+                )
+                migration_ready = not content and name in self.legacy_secrets
                 providers.append({
                     "name": name,
                     "base_url": raw.get("base_url"),
                     "model_provider": raw.get("model_provider"),
-                    "credential_mode": "preserve",
+                    "credential_mode": "keyring"
+                    if migration_failed
+                    else "preserve",
                     "api_key_env": env,
-                    "credential_description": f"Environment: {env}"
-                    if env
-                    else "Existing key (moves to secure storage on Update)"
-                    if isinstance(ref, str)
-                    else "Configured key (kept unchanged)"
-                    if ref
-                    else "No API key configured",
+                    **(
+                        {"legacy_credential_migration": True}
+                        if migration_failed or migration_ready
+                        else {}
+                    ),
+                    "credential_description": (
+                        "URSA could not migrate your old dashboard credential. "
+                        "Please re-enter your existing API key or a new API key "
+                        "for the updated configuration."
+                        if migration_failed
+                        else "Legacy dashboard key ready to migrate securely"
+                        if migration_ready
+                        else f"Environment: {env}"
+                        if env
+                        else "Existing key (moves to secure storage on Update)"
+                        if isinstance(ref, str)
+                        else "Configured key (kept unchanged)"
+                        if ref
+                        else "No API key configured"
+                    ),
                 })
             return {
                 "path": str(self.path),
@@ -186,8 +257,17 @@ class UserConfigStore:
                 "revision": _revision(content),
                 "providers": providers,
                 "llm_model": _model_view(data.get("llm_model"))
-                or _model_view(STARTER_CONFIG["llm_model"]),
+                or _model_view(self.starter_config["llm_model"]),
                 "emb_model": _model_view(data.get("emb_model")),
+                "credential_migration_message": (
+                    "URSA could not migrate your old dashboard credential into "
+                    "the new configuration. Please re-enter your existing API "
+                    "key or a new API key for the updated configuration. Legacy "
+                    "credentials were left unchanged for older sessions that "
+                    "reference them."
+                    if not content and self.legacy_migration_failures
+                    else None
+                ),
             }
 
     def prepare(
@@ -239,17 +319,24 @@ class UserConfigStore:
                     )
                     if not value.strip() or len(value) > 65_536:
                         raise ValueError("Enter an API key to save securely.")
-                    # Unique, endpoint-specific references allow old sessions to
-                    # retain their original key and allow safe config rollback.
-                    key_id = f"provider:{edit.name}:{uuid.uuid4().hex}"
-                    previous["api_key"] = {"keyring": key_id}
-                    pending_secrets[key_id] = value
+                    # Match CLI setup: keyring=true resolves to the provider
+                    # name, and the secret is stored under that username.
+                    previous["api_key"] = {"keyring": True}
+                    pending_secrets[edit.name] = value
                 else:
                     previous["api_key"] = None
             if isinstance(previous.get("api_key"), str):
-                key_id = f"provider:{edit.name}:{uuid.uuid4().hex}"
-                pending_secrets[key_id] = deep_interp_env(previous["api_key"])
-                previous["api_key"] = {"keyring": key_id}
+                pending_secrets[edit.name] = deep_interp_env(
+                    previous["api_key"]
+                )
+                previous["api_key"] = {"keyring": True}
+            if (
+                not content
+                and edit.credential_mode == "preserve"
+                and edit.name in self.legacy_secrets
+            ):
+                previous["api_key"] = {"keyring": True}
+                pending_secrets[edit.name] = self.legacy_secrets[edit.name]
             providers[edit.name] = previous
 
         for field, edit in (
@@ -369,13 +456,13 @@ class UserConfigStore:
             # another folder. Atomically replace the target, not the symlink.
             destination = self.path.resolve()
             destination.parent.mkdir(parents=True, exist_ok=True)
-            saved_keys = []
+            saved_keys: dict[str, str | None] = {}
             temporary = None
             backup = None
             try:
                 for name, value in secrets.items():
+                    saved_keys[name] = self.credentials.get_secret(name)
                     self.credentials.set_secret(name, value)
-                    saved_keys.append(name)
                 if original:
                     fd, name = tempfile.mkstemp(
                         prefix="config.backup-",
@@ -401,9 +488,12 @@ class UserConfigStore:
                     )
                 os.replace(temporary, destination)
             except Exception:
-                for name in saved_keys:
+                for name, previous in saved_keys.items():
                     with contextlib.suppress(Exception):
-                        self.credentials.delete_secret(name)
+                        if previous is None:
+                            self.credentials.delete_secret(name)
+                        else:
+                            self.credentials.set_secret(name, previous)
                 raise
             finally:
                 if temporary is not None:

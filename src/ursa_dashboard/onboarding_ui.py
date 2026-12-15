@@ -283,7 +283,7 @@ ONBOARDING_JS = r"""
     configStatus('Loading your defaults…');
     try {
       defaultConfigDraft = await api('GET', '/user-config');
-      if (!defaultConfigDraft.exists) defaultConfigDraft.providers.forEach(provider => { provider._new = true; });
+      if (!defaultConfigDraft.exists) defaultConfigDraft.providers.forEach(provider => { provider._new = !provider.legacy_credential_migration; });
       lastConfigTest = null;
       configTestFeedback('chat', 'idle', 'Not tested yet.');
       configTestFeedback('embedding', 'idle', 'Not tested yet.');
@@ -291,7 +291,7 @@ ONBOARDING_JS = r"""
       $('#defaultConfigPriority').classList.toggle('hidden', !defaultConfigDraft.higher_priority_config);
       renderConfigProviders();
       renderConfigModels();
-      configStatus(defaultConfigDraft.exists ? 'Loaded your existing config. Unrelated settings will be kept.' : 'Start with these suggested defaults, or enter the provider and models you use.');
+      configStatus(defaultConfigDraft.credential_migration_message || (defaultConfigDraft.exists ? 'Loaded your existing config. Unrelated settings will be kept.' : 'Start with these suggested defaults, or enter the provider and models you use.'), Boolean(defaultConfigDraft.credential_migration_message));
     } catch (error) {
       defaultConfigDraft = null;
       configStatus(error.message, true);
