@@ -83,23 +83,30 @@ async def test_cancelled_creation_reclaims_session(tmp_path, monkeypatch):
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
 @pytest.mark.parametrize("backend", ["process", "ghostty"])
 async def test_close_releases_process_group(backend, tmp_path, monkeypatch):
+    import fcntl
+
     monkeypatch.setenv("URSA_TERM_BACKEND", backend)
     if backend == "ghostty":
         try:
             manager.supports_screen()
         except RuntimeError:
             pytest.skip("pyghostty unavailable")
-    term = await manager.create("echo $$ > leader; sleep 600", cwd=tmp_path)
-    async with asyncio.timeout(3):
-        while (
-            not (tmp_path / "leader").exists()
-            or not (data := (tmp_path / "leader").read_text()).strip()
-        ):
-            await asyncio.sleep(0.01)
-    leader = int(data)
-    await manager.remove(term.term_id)
-    with pytest.raises(ProcessLookupError):
-        os.kill(leader, 0)
+    # A file lock observes the workload even in a private PID namespace.
+    (tmp_path / "hold.py").write_text(
+        "import fcntl, time\n"
+        "with open('lock', 'w') as lock:\n"
+        "    fcntl.flock(lock, fcntl.LOCK_EX)\n"
+        "    print('LOCKED', flush=True)\n"
+        "    time.sleep(600)\n"
+    )
+    term = await manager.create("python hold.py", cwd=tmp_path)
+    ready = await manager.read(term.term_id, until="LOCKED", timeout=3)
+    assert ready["reason"] == "matched"
+    with (tmp_path / "lock").open() as lock:
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        await manager.remove(term.term_id)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")

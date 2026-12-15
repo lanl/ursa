@@ -56,6 +56,21 @@ async def test_real_pager_turns_page_and_quits(tmp_path):
     assert await asyncio.wait_for(manager.wait(session.term_id), 3) == 0
 
 
+async def test_interrupt_reaches_the_foreground_program(tmp_path):
+    (tmp_path / "interrupt.py").write_text(
+        "import signal, sys\n"
+        "signal.signal(signal.SIGINT, lambda *_: sys.exit(42))\n"
+        "with open('/dev/tty', 'w') as tty:\n"
+        "    print('READY', file=tty, flush=True)\n"
+        "signal.pause()\n"
+    )
+    session = await manager.create("python interrupt.py", cwd=tmp_path)
+    ready = await manager.read(session.term_id, until="READY", timeout=3)
+    assert ready["reason"] == "matched"
+    await manager.send_key(session.term_id, "ctrl-c")
+    assert await asyncio.wait_for(manager.wait(session.term_id), 3) == 42
+
+
 async def test_click_wheel_and_resize_reach_child(tmp_path):
     # The child enables SGR mouse input, prints only the reports it receives
     # (terminal echo is disabled), and finally reads its actual PTY size.

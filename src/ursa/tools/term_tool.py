@@ -13,6 +13,7 @@ from langchain_core.tools import BaseTool, StructuredTool, ToolException
 from pydantic import Field
 
 from ursa.agents.base import AgentContext
+from ursa.sandbox import SandboxError
 from ursa.tools.run_command_tool import (
     SafetyAssessment,
     assess_command_safety,
@@ -44,7 +45,7 @@ def _tool_errors(term_id: str | None = None):
         raise ToolException(
             f"Unknown terminal ID {term_id!r}. Use an ID returned by the term tool."
         ) from error
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, SandboxError) as error:
         raise ToolException(str(error)) from error
 
 

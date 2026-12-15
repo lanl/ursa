@@ -19,12 +19,15 @@ class LinuxBwrapSandbox(BaseSandbox):
         access_network: bool = True,
         tmpdir: Path | None = None,
         timeout: int = 600000,
+        *,
+        tty: str | None = None,
     ):
         self.cwd = cwd
         self.shell = os.getenv("SHELL", "bash")
         self.tmpdir = tmpdir or Path(tempfile.gettempdir()).resolve()
         self.access_network = access_network
         self.timeout = timeout
+        self.tty = tty
         self.args = [
             "--new-session",
             "--die-with-parent",
@@ -93,4 +96,7 @@ class LinuxBwrapSandbox(BaseSandbox):
     def argv_prefix(self) -> list[str]:
         if self.sbx_path is None:
             raise SandboxError(f"bwrap not on path. {_disable_sbx_suggestion}")
-        return [self.sbx_path, *self.args, "--"]
+        prefix = [self.sbx_path, *self.args, "--"]
+        if self.tty is not None:
+            prefix.extend(["setsid", "--ctty", "--wait", "--"])
+        return prefix

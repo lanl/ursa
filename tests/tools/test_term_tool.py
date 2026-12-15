@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import get_args
@@ -10,6 +11,7 @@ from langchain_core.tools import ToolException
 from pydantic import ValidationError
 
 from tests.tools.utils import make_runtime
+from ursa.sandbox import BaseSandbox, SandboxError
 from ursa.tools import term_tool
 from ursa.tools.terminal.keys import TerminalKey, key_payload
 
@@ -223,6 +225,32 @@ def backend(request, monkeypatch):
             pytest.skip("requires the native Ghostty backend")
     monkeypatch.setenv("URSA_TERM_BACKEND", backend)
     return backend
+
+
+async def test_launch_passes_the_whole_shell_command_to_the_sandbox(
+    backend, tmp_path, monkeypatch, assessment, runtime
+):
+    def select(cwd, *, tty=None):
+        assert cwd == tmp_path
+        assert bool(tty) == (backend == "ghostty")
+        return SimpleNamespace(
+            argv_prefix=[
+                sys.executable,
+                "-c",
+                "import sys; print(sys.argv[-1])",
+            ]
+        )
+
+    monkeypatch.setattr(BaseSandbox, "_get_sandbox", staticmethod(select))
+    cmd = 'echo "two words" | cat'
+    result = await term_tool.term.ainvoke({"cmd": cmd, "runtime": runtime})
+    assert result.strip() == cmd
+
+
+async def test_sandbox_failure_blocks_launch(manager, assessment, runtime):
+    manager.create.side_effect = SandboxError("Could not start sandbox")
+    with pytest.raises(ToolException, match="Could not start sandbox"):
+        await term_tool.term.ainvoke({"cmd": "echo hello", "runtime": runtime})
 
 
 async def test_prompt_detaches_then_completes_via_tools(

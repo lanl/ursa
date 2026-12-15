@@ -106,6 +106,6 @@ agent = ExecutionAgent(llm, extra_tools=get_supported_term_tools())
 ```
 
 The initial terminal command goes through the configured command safety
-assessment. Managed terminals launch directly with the URSA process's
-permissions. The sandbox settings for `run_command` apply to that tool.
-Subsequent terminal input is delivered directly to the running application.
+assessment. Both terminal backends launch the shell with the same
+[sandbox settings](../sandbox.md) as `run_command`. Subsequent input goes to
+the running application in that session.

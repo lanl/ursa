@@ -50,7 +50,7 @@ class BaseSandbox(ABC):
 
     @staticmethod
     def _get_sandbox(
-        cwd: str | Path = ".", timeout: int = 600000
+        cwd: str | Path = ".", timeout: int = 600000, *, tty: str | None = None
     ) -> "BaseSandbox":
         """Select the host backend and verify it can enforce its policy."""
         from ursa.sandbox.linux import LinuxBwrapSandbox
@@ -73,6 +73,7 @@ class BaseSandbox(ABC):
             timeout=timeout,
             access_network=os.getenv("URSA_ACCESS_NETWORK", "1") == "1",
             extra_writable_paths=parse_extra_writable_paths(),
+            tty=tty,
         )
         if not sandbox.is_working():
             raise SandboxError(

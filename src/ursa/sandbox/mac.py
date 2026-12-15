@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -43,6 +44,8 @@ class MacSandbox(BaseSandbox):
         access_network: bool = True,
         tmpdir: Path | None = None,
         timeout: int = 600000,
+        *,
+        tty: str | None = None,
     ):
         self.cwd = cwd
         self.shell = os.getenv("SHELL", "/bin/zsh")
@@ -54,6 +57,11 @@ class MacSandbox(BaseSandbox):
         self.extra_args.append(
             "(allow network*)" if self.access_network else "(deny network*)"
         )
+        if tty is not None:
+            self.extra_args.append(
+                '(allow file-ioctl file-write-data (literal "/dev/tty") '
+                f"(literal {json.dumps(tty)}))"
+            )
         self.register_extra_writable_paths(extra_writable_paths)
 
         self.args = [

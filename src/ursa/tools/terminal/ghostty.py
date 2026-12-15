@@ -16,6 +16,8 @@ from pyghostty import Terminal
 from pyghostty._ffi import check, ffi, lib
 from pyghostty.core import init_sized, read_buf
 
+from ursa.sandbox import BaseSandbox, LinuxBwrapSandbox
+
 from .base import TERM_COLS, TERM_ROWS, TermSession
 from .keys import TerminalKey, key_payload
 from .posix import reap_group
@@ -38,16 +40,36 @@ class GhosttyTerm(TermSession):
     async def start(self, command: str, cwd: Path) -> None:
         shell = shutil.which("bash") or "/bin/bash"
         env = {**os.environ, "TERM": "xterm-256color"}
-        pid, fd = pty.fork()
-        if pid == 0:
-            try:
-                os.chdir(cwd)
-                # The initial dimensions must already be set when the child
-                # inspects its terminal during startup.
-                termios.tcsetwinsize(0, (TERM_ROWS, TERM_COLS))
-                os.execve(shell, [shell, "-c", command], env)
-            finally:
-                os._exit(127)
+        fd, slave = pty.openpty()
+        try:
+            sandbox = await asyncio.to_thread(
+                BaseSandbox._get_sandbox, cwd, tty=os.ttyname(slave)
+            )
+            argv = [*sandbox.argv_prefix, shell, "-c", command]
+            termios.tcsetwinsize(slave, (TERM_ROWS, TERM_COLS))
+            pid = os.fork()
+            if pid == 0:
+                try:
+                    os.close(fd)
+                    if isinstance(sandbox, LinuxBwrapSandbox):
+                        # The shell inside bwrap's new session claims this PTY.
+                        # Its supervisor must not receive foreground signals.
+                        os.setsid()
+                        for stream in (0, 1, 2):
+                            os.dup2(slave, stream)
+                        if slave > 2:
+                            os.close(slave)
+                    else:
+                        os.login_tty(slave)
+                    os.chdir(cwd)
+                    os.execve(argv[0], argv, env)
+                finally:
+                    os._exit(127)
+        except BaseException:
+            os.close(fd)
+            raise
+        finally:
+            os.close(slave)
         self.pid, self.fd = pid, fd
         self._child_exit = asyncio.create_task(reap_group(pid))
         self.completion = asyncio.create_task(self._wait_child())

@@ -1,10 +1,9 @@
 # Sandboxing
 
-URSA now sandboxes commands executed through `run_command` by default on Linux
-and macOS. Commands can write inside the configured workspace and temporary
-storage; other filesystem locations are read-only unless explicitly allowed.
-File reads and network access remain enabled by default. These restrictions
-apply to `run_command`, not every URSA tool.
+On Linux and macOS, URSA sandboxes commands launched by `run_command` and
+`term` by default. Commands can write inside the configured workspace and
+temporary storage. Other filesystem locations are read-only unless explicitly
+allowed. File reads and network access are enabled by default.
 
 ## Start with sandboxing enabled
 

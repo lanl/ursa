@@ -13,6 +13,8 @@ from collections import deque
 from contextlib import suppress
 from pathlib import Path
 
+from ursa.sandbox import BaseSandbox
+
 from .base import TERM_MAX_BYTES, TERM_ROWS, TermSession
 
 _CAPTURE_BYTES = 1024 * 1024
@@ -56,7 +58,8 @@ class ProcessTerm(TermSession):
         shell, flag = _shell()
         env = os.environ.copy()
         env.setdefault("PYTHONUNBUFFERED", "1")
-        argv = [shell, flag, command]
+        sandbox = await asyncio.to_thread(BaseSandbox._get_sandbox, cwd)
+        argv = [*sandbox.argv_prefix, shell, flag, command]
         if os.name == "nt":
             self._windows = await asyncio.create_subprocess_exec(
                 *argv,
