@@ -105,8 +105,9 @@ class ProcessTerm(TermSession):
                     transport, protocol, None, loop
                 )
             except BaseException:
-                with suppress(ProcessLookupError):
-                    os.killpg(child.pid, signal.SIGKILL)
+                if not self._child_exit.done():
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
                 await self._child_exit
                 if self._read_transport:
                     self._read_transport.close()

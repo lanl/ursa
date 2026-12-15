@@ -10,13 +10,13 @@ from contextlib import closing, suppress
 
 
 async def reap_group(pid: int) -> int:
-    """Observe leader exit, kill residual group members, then release its PID."""
+    """Kill background jobs while the unreaped leader still reserves its PID."""
     if hasattr(os, "waitid"):
         flags = os.WEXITED | os.WNOHANG | os.WNOWAIT
         while os.waitid(os.P_PID, pid, flags) is None:
             await asyncio.sleep(0.02)
     else:
-        # Python on macOS exposes NOTE_EXIT through kqueue but lacks waitid.
+        # macOS Python 3.11 and 3.12 expose NOTE_EXIT but lack os.waitid.
         with closing(select.kqueue()) as queue:
             event = select.kevent(
                 pid,

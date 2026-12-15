@@ -1,6 +1,9 @@
 """Portable pipe input, bounded output and detection of unsupported operations."""
 
 import asyncio
+import os
+import signal
+from unittest.mock import Mock
 
 import pytest
 
@@ -63,7 +66,9 @@ async def test_retained_history_and_default_read_are_bounded(
 
 
 async def test_unsupported_screen_input_and_cancelled_wait(tmp_path):
-    session = await manager.create("python -i", cwd=tmp_path)
+    session = await manager.create("python", cwd=tmp_path)
+    prompt = await manager.read(session.term_id, until=">>>", timeout=5)
+    assert prompt["reason"] == "matched"
     with pytest.raises(NotImplementedError, match="Ghostty"):
         await manager.click(session.term_id, 0, 0)
     with pytest.raises(NotImplementedError, match="Ghostty"):
@@ -72,3 +77,75 @@ async def test_unsupported_screen_input_and_cancelled_wait(tmp_path):
         await asyncio.wait_for(manager.wait(session.term_id), 0.01)
     await manager.send_bytes(session.term_id, b"exit(7)\n")
     assert await asyncio.wait_for(manager.wait(session.term_id), 3) == 7
+    with pytest.raises(RuntimeError, match="terminal session is not running"):
+        await manager.send_bytes(session.term_id, b"more\n")
+
+
+async def test_shell_reports_unmatched_quote(tmp_path):
+    session = await manager.create('echo "', cwd=tmp_path)
+    assert await asyncio.wait_for(manager.wait(session.term_id), 5) != 0
+    assert (await manager.contents(session.term_id)).strip()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX subprocess pipes")
+@pytest.mark.parametrize("pipe", ["read", "write"])
+async def test_pipe_setup_failure_closes_pipe_and_reaps_child(
+    tmp_path, monkeypatch, pipe
+):
+    opened = []
+
+    async def fail_connection(protocol_factory, stream):
+        opened.append(stream)
+        raise OSError("pipe setup failed")
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, f"connect_{pipe}_pipe", fail_connection)
+    session = process.ProcessTerm("test")
+    with pytest.raises(OSError, match="pipe setup failed"):
+        await asyncio.wait_for(session.start("sleep 10", tmp_path), 5)
+    assert opened[0].closed
+    assert session._child_exit.result() == -signal.SIGKILL
+    with pytest.raises(ChildProcessError):
+        os.waitpid(session._pid, os.WNOHANG)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX subprocess pipes")
+async def test_pipe_setup_failure_after_exit_leaves_reaped_group_alone(
+    tmp_path, monkeypatch
+):
+    session = process.ProcessTerm("test")
+    killpg = Mock()
+
+    async def fail_after_exit(protocol_factory, stream):
+        assert await session._child_exit == 0
+        monkeypatch.setattr(os, "killpg", killpg)
+        raise OSError("pipe setup failed")
+
+    loop = asyncio.get_running_loop()
+    monkeypatch.setattr(loop, "connect_write_pipe", fail_after_exit)
+    with pytest.raises(OSError, match="pipe setup failed"):
+        await asyncio.wait_for(session.start("exit 0", tmp_path), 5)
+    killpg.assert_not_called()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX read transport")
+async def test_close_releases_pipe_when_capture_never_receives_eof(tmp_path):
+    session = process.ProcessTerm("test")
+    await session.start("python -c \"input('ready')\"", tmp_path)
+    try:
+        assert (await session.read(until="ready", timeout=5))[
+            "reason"
+        ] == "matched"
+        transport = session._read_transport
+        assert transport is not None
+        transport.pause_reading()
+        await session.send_bytes(b"done\n")
+        assert (
+            await asyncio.wait_for(asyncio.shield(session._child_exit), 5) == 0
+        )
+        assert not session.completion.done()
+    finally:
+        await asyncio.wait_for(session.close(), 5)
+    assert session.completion.cancelled()
+    assert transport.is_closing()
+    assert session.contents() == ""
