@@ -45,15 +45,20 @@ from ursa.util.rendering import event_artifacts
 class Turn(Static):
     def __init__(
         self,
-        prompt: str,
-        workspace: Path,
+        prompt: str | None = None,
+        workspace: Path | None = None,
         *,
         agent_path: str | None = None,
         progress_only: bool = False,
     ) -> None:
         super().__init__(classes="turn")
         self.prompt = prompt
-        self.workspace = Path(workspace).resolve()
+        self.workspace = Path(workspace or ".").resolve()
+        # Persisted card windows reconstruct lightweight turn containers with
+        # no live agent state. Live turns receive their journal ID when their
+        # CardStream is started.
+        self.turn_id: int | None = None
+        self.activity = "Thinking…"
         self.agent_path = agent_path
         self.progress_only = progress_only
         self.activity_finished = False
@@ -85,11 +90,11 @@ class Turn(Static):
         self.card_details_expanded = False
 
     def compose(self) -> ComposeResult:
-        if not self.progress_only:
+        if not self.progress_only and self.prompt is not None:
             yield MessageCard("user", self.prompt)
         yield Vertical(classes="events hidden")
         activity = ActivityIndicator()
-        if not self.progress_only:
+        if not self.progress_only and self.prompt is not None:
             activity.add_class("activity-after-user")
         yield activity
         yield Static("", classes="turn-end-marker")
@@ -508,7 +513,13 @@ class Turn(Static):
             command_card.set_output_expanded(self.card_details_expanded)
 
     def update_activity(self, message: str) -> None:
+        self.activity = message
         self.query_one(ActivityIndicator).update_message(message)
+
+    @property
+    def finished(self) -> bool:
+        """Expose the live turn state expected by the persisted viewport."""
+        return self.activity_finished
 
     def add_tokens(self, usage: TokenUsage) -> None:
         self.token_usage_breakdown += usage

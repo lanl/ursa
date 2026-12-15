@@ -26,7 +26,7 @@ from pydantic import BaseModel, SecretStr
 from rich.console import Console
 from rich.markdown import Markdown as RichMarkdown
 from rich.text import Text
-from textual import on
+from textual import events, on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import VerticalScroll
@@ -37,7 +37,15 @@ from textual.widgets import Static, TextArea
 from ursa.cli.callbacks import AgentLogEventHandler
 from ursa.cli.config import config_file_value
 from ursa.cli.tui.agent_info import load_agent_details
-from ursa.cli.tui.event_cards import AgentToolCard, CoordinationCard, TermCard
+from ursa.cli.tui.event_cards import (
+    AgentToolCard,
+    CoordinationCard,
+    EventCard,
+    TermCard,
+)
+from ursa.cli.tui.event_cards.card_store import CardStore
+from ursa.cli.tui.event_cards.card_stream import CardStream
+from ursa.cli.tui.event_cards.card_viewport import CardViewport
 from ursa.cli.tui.event_handler import TextualEventHandler
 from ursa.cli.tui.helpers import (
     COMMAND_CHOICES,
@@ -121,6 +129,108 @@ class ConversationScroll(VerticalScroll):
         super().release_anchor()
         self._on_release()
 
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        viewport = getattr(self.app, "card_viewport", None)
+        if viewport is not None:
+            viewport.scrolled(old_value, new_value)
+
+    def _page_at_edge(self, direction: int) -> bool:
+        viewport = getattr(self.app, "card_viewport", None)
+        if viewport is None:
+            return False
+        if (direction < 0 and self.scroll_y == 0 and viewport.has_older) or (
+            direction > 0
+            and self.scroll_y >= self.max_scroll_y
+            and viewport.has_newer
+        ):
+            self.release_anchor()
+            viewport.schedule_page(direction)
+            return True
+        return False
+
+    def _on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
+        at_top = self.scroll_y == 0
+        super()._on_mouse_scroll_up(event)
+        viewport = getattr(self.app, "card_viewport", None)
+        if (
+            at_top
+            and not (event.ctrl or event.shift)
+            and viewport is not None
+            and viewport.has_older
+        ):
+            self.release_anchor()
+            viewport.schedule_page(-1)
+            event.stop()
+
+    def on_mouse_scroll_up(self, event: events.MouseScrollUp) -> None:
+        viewport = getattr(self.app, "card_viewport", None)
+        if (
+            self.scroll_y == 0
+            and not (event.ctrl or event.shift)
+            and viewport is not None
+            and viewport.has_older
+        ):
+            self.release_anchor()
+            viewport.schedule_page(-1)
+            event.stop()
+
+    def _on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
+        at_bottom = self.scroll_y >= self.max_scroll_y
+        super()._on_mouse_scroll_down(event)
+        viewport = getattr(self.app, "card_viewport", None)
+        if (
+            at_bottom
+            and not (event.ctrl or event.shift)
+            and viewport is not None
+            and viewport.has_newer
+        ):
+            self.release_anchor()
+            viewport.schedule_page(1)
+            event.stop()
+
+    def on_mouse_scroll_down(self, event: events.MouseScrollDown) -> None:
+        viewport = getattr(self.app, "card_viewport", None)
+        if (
+            self.scroll_y >= self.max_scroll_y
+            and not (event.ctrl or event.shift)
+            and viewport is not None
+            and viewport.has_newer
+        ):
+            self.release_anchor()
+            viewport.schedule_page(1)
+            event.stop()
+
+    def action_scroll_up(self) -> None:
+        if not self._page_at_edge(-1):
+            super().action_scroll_up()
+
+    def action_scroll_down(self) -> None:
+        if not self._page_at_edge(1):
+            super().action_scroll_down()
+
+    def action_page_up(self) -> None:
+        if not self._page_at_edge(-1):
+            super().action_page_up()
+
+    def action_page_down(self) -> None:
+        if not self._page_at_edge(1):
+            super().action_page_down()
+
+    def action_scroll_home(self) -> None:
+        viewport = getattr(self.app, "card_viewport", None)
+        if viewport is not None and viewport.records:
+            self.run_worker(viewport.home(), group="card-viewport")
+        else:
+            super().action_scroll_home()
+
+    def action_scroll_end(self) -> None:
+        viewport = getattr(self.app, "card_viewport", None)
+        if viewport is not None and viewport.records:
+            self.run_worker(viewport.end(), group="card-viewport")
+        else:
+            super().action_scroll_end()
+
 
 class UrsaTextualApp(App[None]):
     """Full-screen URSA chat application."""
@@ -185,6 +295,11 @@ class UrsaTextualApp(App[None]):
         self.cached_tokens = 0
         self.card_details_expanded = False
         self.current_turn: Turn | None = None
+        self.current_stream: CardStream | None = None
+        self.card_store: CardStore | None = None
+        self.card_viewport: CardViewport | None = None
+        self._turn_streams: dict[int, CardStream] = {}
+        self._live_turns: set[int] = set()
         self._hotlist_open = False
         self._hotlist_origin: tuple[str, tuple[int, int]] | None = None
         self._ui_thread_id: int | None = None
@@ -228,10 +343,59 @@ class UrsaTextualApp(App[None]):
         yield PromptArea()
         yield Static(id="status")
 
-    def on_mount(self) -> None:
+    async def on_mount(self) -> None:
         self._ui_thread_id = threading.get_ident()
+        database = getattr(self.runtime, "card_database_path", None)
+        if database is None:
+            database = self.message_store.path
+            if (
+                Path(database).parent.resolve()
+                == Path(self.runtime.workspace).resolve()
+            ):
+                database = (
+                    Path(self.runtime.workspace) / ".ursa" / "tui-cards.sqlite"
+                )
+        self.card_store = await asyncio.to_thread(
+            CardStore,
+            database,
+            getattr(self.runtime.config, "thread_id", None) or "ursa",
+        )
+        self.card_viewport = CardViewport(self, self.card_store)
+        state = await asyncio.to_thread(self.card_store.state)
+        self.card_viewport.floor = state.get("floor", 0)
+        self.card_viewport.expansion_generation = state.get(
+            "expansion_generation", 0
+        )
+        self.card_details_expanded = state.get("expanded", False)
+        if state.get("theme") in {theme.name for theme in AVAILABLE_THEMES}:
+            self.theme = state["theme"]
+        for name in (
+            "total_tokens",
+            "input_tokens",
+            "output_tokens",
+            "cached_tokens",
+        ):
+            setattr(self, name, state.get(name, 0))
+        if not state.get("follow_tail", True) and state.get("position"):
+            self.card_viewport.follow_tail = False
+            self._conversation_anchor_started = True
+            await self.card_viewport.refresh(after=state["position"] - 1)
+        else:
+            await self.card_viewport.refresh()
+        self.query_one(PromptArea).prompt_history = await asyncio.to_thread(
+            self.card_store.prompts
+        )
+        self.set_interval(0.25, self._expire_card_groups)
         self._update_status("ready")
         self.query_one(PromptArea).focus()
+
+    async def _expire_card_groups(self) -> None:
+        if self._exit or self.card_viewport is None:
+            return
+        streams = set(self._turn_streams.values())
+        for stream in streams:
+            if not stream.finished and stream.groups:
+                await stream.expire()
 
     def copy_to_clipboard(self, text: str) -> None:
         """Copy text using a platform clipboard tool, falling back to OSC52."""
@@ -250,10 +414,37 @@ class UrsaTextualApp(App[None]):
     def on_resize(self) -> None:
         self.call_after_refresh(self._resize_prompt, self.query_one(PromptArea))
         self.call_after_refresh(self._anchor_conversation_if_overflowing)
+        if self.card_viewport is not None and self.current_turn is None:
+            self.card_viewport.request_refresh()
 
     async def on_unmount(self) -> None:
         """Release runtime resources on every graceful Textual shutdown."""
-        await self.runtime.aclose()
+        if self.card_viewport is not None:
+            self.card_viewport.closed = True
+        try:
+            await self.runtime.aclose()
+        finally:
+            if self.card_store is not None:
+                try:
+                    await self._save_card_state()
+                finally:
+                    await asyncio.to_thread(self.card_store.close)
+                    self.card_store = None
+
+    async def _save_card_state(self) -> None:
+        if self.card_store is not None and self.card_viewport is not None:
+            await asyncio.to_thread(
+                self.card_store.save_state,
+                expanded=self.card_details_expanded,
+                total_tokens=self.total_tokens,
+                input_tokens=self.input_tokens,
+                output_tokens=self.output_tokens,
+                cached_tokens=self.cached_tokens,
+                theme=self.theme,
+                follow_tail=self.card_viewport.follow_tail,
+                position=self.card_viewport.resume_position,
+                expansion_generation=self.card_viewport.expansion_generation,
+            )
 
     @property
     def is_ui_thread(self) -> bool:
@@ -334,6 +525,8 @@ class UrsaTextualApp(App[None]):
             agent_path or turn.agent_path,
             self._event_activity(data),
         )
+        if stream := self._turn_streams.get(id(fallback)):
+            await stream.event(dict(data))
         await self.add_turn_event(turn, data)
 
     async def update_agent_activity(
@@ -345,6 +538,8 @@ class UrsaTextualApp(App[None]):
         turn = await self._turn_for_agent(agent_path, fallback)
         self._record_turn_activity(turn, agent_path or turn.agent_path, message)
         turn.update_activity(message)
+        if stream := self._turn_streams.get(id(fallback)):
+            stream.update_activity(message)
 
     async def add_agent_tokens(
         self,
@@ -354,6 +549,8 @@ class UrsaTextualApp(App[None]):
     ) -> None:
         turn = await self._turn_for_agent(agent_path, fallback)
         turn.add_tokens(usage)
+        if stream := self._turn_streams.get(id(fallback)):
+            stream.add_tokens(usage.total_tokens)
         if path := agent_path or turn.agent_path:
             self._associate_turn_with_agent(turn, path)
         self.add_tokens(usage)
@@ -402,6 +599,7 @@ class UrsaTextualApp(App[None]):
         self._agent_turns[agent_path] = turn
         conversation = self.query_one("#conversation", VerticalScroll)
         await conversation.mount(turn)
+        self._live_turns.add(id(turn))
         turn.set_card_details_expanded(self.card_details_expanded)
         self._apply_agent_turn_visibility()
         return turn
@@ -513,6 +711,8 @@ class UrsaTextualApp(App[None]):
         if self._conversation_anchor_transition:
             self._conversation_anchor_transition = False
             self._conversation_anchor_generation += 1
+        if self.card_viewport is not None:
+            self.card_viewport.follow_tail = False
 
     def _finish_conversation_anchor(self, generation: int) -> None:
         """Anchor only if the initiating transition is still current."""
@@ -545,14 +745,47 @@ class UrsaTextualApp(App[None]):
         await self._start_agent_turn(event.text)
 
     async def _mount_turn(self, prompt: str) -> Turn:
+        await self._archive_live_turns()
         turn = Turn(prompt, self.runtime.workspace)
+        stream = await self._start_card_stream(prompt)
+        if stream is not None:
+            self._turn_streams[id(turn)] = stream
+            self.current_stream = stream
+            turn.turn_id = stream.turn_id
         await self._mount_existing_turn(turn)
         return turn
+
+    async def _start_card_stream(self, prompt: str) -> CardStream | None:
+        if self.card_store is None:
+            return None
+        stream = CardStream(self.card_store, self.runtime.workspace, prompt)
+        await stream.start()
+        return stream
+
+    async def _archive_live_turns(self) -> None:
+        """Replace completed live turns with their durable card projection."""
+        if self._active_agent_runs or self.card_viewport is None:
+            return
+        live_turns = [
+            turn for turn in self.query(Turn) if id(turn) in self._live_turns
+        ]
+        live_ids = {id(turn) for turn in live_turns}
+        for turn in live_turns:
+            await turn.remove()
+        for agent_path, turn in list(self._agent_turns.items()):
+            if id(turn) in live_ids:
+                self._agent_turns.pop(agent_path)
+        self._live_turns.clear()
+        self._turn_streams.clear()
+        self.current_turn = None
+        self.current_stream = None
+        await self.card_viewport.refresh()
 
     async def _mount_existing_turn(self, turn: Turn) -> None:
         conversation = self.query_one("#conversation", VerticalScroll)
         self._reset_conversation_auto_follow(conversation)
         await conversation.mount(turn)
+        self._live_turns.add(id(turn))
         self.call_after_refresh(self._anchor_conversation_if_overflowing)
         turn.set_card_details_expanded(self.card_details_expanded)
         if turn.agent_path is not None:
@@ -569,6 +802,11 @@ class UrsaTextualApp(App[None]):
             agent_path=self._active_agent_path,
         )
         queued = QueuedMessage(prompt, self._active_agent_path)
+        stream = await self._start_card_stream(prompt)
+        if stream is not None:
+            self._turn_streams[id(turn)] = stream
+            self.current_stream = stream
+            turn.turn_id = stream.turn_id
         container = self.query_one("#queued-messages", VerticalScroll)
         container.remove_class("hidden")
         await container.mount(queued)
@@ -649,6 +887,10 @@ class UrsaTextualApp(App[None]):
                 )
         except Exception as exc:
             succeeded = False
+            if stream := self._turn_streams.get(id(turn)):
+                await stream.add_exception(
+                    exc, "".join(traceback.format_exception(exc))
+                )
             if queued is None or turn.is_mounted:
                 await turn.add_exception(
                     exc, "".join(traceback.format_exception(exc))
@@ -676,6 +918,9 @@ class UrsaTextualApp(App[None]):
         queued: QueuedMessage | None = None,
     ) -> None:
         self._active_agent_runs = max(0, self._active_agent_runs - 1)
+        stream = self._turn_streams.get(id(turn))
+        if stream is not None and not stream.finished:
+            await stream.finish(response or "", succeeded=succeeded)
         if self._exit:
             return
         if not turn.is_mounted:
@@ -892,7 +1137,7 @@ class UrsaTextualApp(App[None]):
                 for name, description in COMMAND_CHOICES.items()
             ]
         workspace = Path(self.runtime.workspace)
-        ignored = {".git", ".venv", "__pycache__", "node_modules"}
+        ignored = {".git", ".venv", ".ursa", "__pycache__", "node_modules"}
         # TODO: Traverse asynchronously and remove the arbitrary result cap;
         # large workspaces currently block the UI and stop at 2,000 paths.
         paths: Iterable[Path] = (
@@ -1346,8 +1591,17 @@ class UrsaTextualApp(App[None]):
 
     def action_toggle_card_details(self) -> None:
         self.card_details_expanded = not self.card_details_expanded
+        if self.card_viewport is not None:
+            self.card_viewport.expansion_generation += 1
+        for card in self.query(EventCard):
+            expansion_changed = card.expansion_changed
+            card.expansion_changed = None
+            card.set_expanded(self.card_details_expanded)
+            card.expansion_changed = expansion_changed
         for turn in self.query(Turn):
             turn.set_card_details_expanded(self.card_details_expanded)
+        if self.card_viewport is not None:
+            self.call_after_refresh(self.card_viewport._measure)
 
     def _turn_markers(self) -> list[Widget]:
         markers: list[Widget] = []
@@ -1369,6 +1623,18 @@ class UrsaTextualApp(App[None]):
             index = markers.index(self._turn_navigation_marker)
         except ValueError:
             index = len(markers) if offset < 0 else -1
+        if index + offset < 0 and self.card_viewport is not None:
+            if self.card_viewport.has_older:
+                self.card_viewport.conversation.run_worker(
+                    self._page_turn_markers(-1), group="card-viewport"
+                )
+                return
+        if index + offset >= len(markers) and self.card_viewport is not None:
+            if self.card_viewport.has_newer:
+                self.card_viewport.conversation.run_worker(
+                    self._page_turn_markers(1), group="card-viewport"
+                )
+                return
         target_index = max(0, min(len(markers) - 1, index + offset))
         target = markers[target_index]
         self._turn_navigation_marker = target
@@ -1392,6 +1658,15 @@ class UrsaTextualApp(App[None]):
     def action_previous_turn_marker(self) -> None:
         self._navigate_turn_markers(-1)
 
+    async def _page_turn_markers(self, direction: int) -> None:
+        if self.card_viewport is None:
+            return
+        previous = self._turn_navigation_marker
+        await self.card_viewport.page(direction)
+        if previous in self._turn_markers():
+            self._turn_navigation_marker = previous
+        self._navigate_turn_markers(direction)
+
     def action_next_turn_marker(self) -> None:
         self._navigate_turn_markers(1)
 
@@ -1406,11 +1681,17 @@ class UrsaTextualApp(App[None]):
             return
         conversation = self.query_one("#conversation", VerticalScroll)
         self._reset_conversation_auto_follow(conversation)
+        if self.card_viewport is not None:
+            await self.card_viewport.clear()
         await conversation.remove_children()
         await conversation.mount(WelcomeBanner(self.runtime))
         queued = self.query_one("#queued-messages", VerticalScroll)
         await queued.remove_children()
         queued.add_class("hidden")
+        self._turn_streams.clear()
+        self._live_turns.clear()
+        self.current_turn = None
+        self.current_stream = None
         conversation.scroll_home(animate=False)
         self._turn_navigation_marker = None
 

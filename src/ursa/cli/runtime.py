@@ -364,6 +364,16 @@ class HITL:
                 self.mcp_client,
             )
 
+    @property
+    def card_database_path(self) -> Path:
+        """Keep the TUI journal with the named or ephemeral checkpoint."""
+        return (
+            group_agents_dir(self.group)
+            / self.session_agent_name
+            / "db"
+            / "checkpointer.db"
+        )
+
     async def _get_checkpointer(
         self, checkpoint_path: Path
     ) -> AsyncSqliteSaver:
