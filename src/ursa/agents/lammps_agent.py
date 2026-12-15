@@ -15,6 +15,7 @@ from langgraph.graph import END
 from langgraph.types import Overwrite
 
 from ursa.agents.execution_agent import ExecutionAgent, ExecutionState
+from ursa.sandbox import network_access_enabled
 
 from .base import BaseAgent
 
@@ -73,6 +74,13 @@ class LammpsAgent(BaseAgent[LammpsState]):
         summarize_results: bool = True,
         **kwargs,
     ):
+        if not network_access_enabled():
+            raise RuntimeError(
+                "LammpsAgent requires network access and is disabled when "
+                "URSA network access is disallowed. Potential metadata downloads and "
+                "LAMMPS subprocesses execute outside the run_command network "
+                "sandbox."
+            )
         if not working:
             raise ImportError(
                 "LAMMPS agent requires the atomman and trafilatura dependencies. These can be installed using 'pip install ursa-ai[lammps]' or, if working from a local installation, 'pip install -e .[lammps]' ."

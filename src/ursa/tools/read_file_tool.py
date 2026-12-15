@@ -7,6 +7,7 @@ from langchain.tools import ToolRuntime
 from langchain_core.tools import tool
 
 from ursa.agents.base import AgentContext
+from ursa.sandbox import network_access_enabled
 from ursa.skills import skill_directories
 from ursa.tools.write_code_tool import _validate_file_path
 from ursa.util.events import ToolEvents
@@ -16,6 +17,9 @@ from ursa.util.types import (
     ascii_validation_message,
     validate_ascii,
 )
+
+# Applies to the connection and to each read, not to the whole download.
+DOWNLOAD_TIMEOUT_SECONDS = 30
 
 
 def _validate_read_path(
@@ -118,6 +122,9 @@ def download_file_tool(
     Returns:
         Confirmation message with the saved file path.
     """
+    if not network_access_enabled():
+        return "Error downloading file: network access is disabled"
+
     try:
         url = validate_ascii(url)
     except AsciiValidationError as exc:
@@ -136,7 +143,9 @@ def download_file_tool(
 
     try:
         # Download
-        response = requests.get(url, stream=True)
+        response = requests.get(
+            url, stream=True, timeout=DOWNLOAD_TIMEOUT_SECONDS
+        )
         response.raise_for_status()
 
         # Ensure directory exists

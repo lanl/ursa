@@ -16,6 +16,7 @@ from ursa.agents import ChatAgent, RAGAgent
 from ursa.agents.base import BaseAgent
 from ursa.agents.chat_agent import ChatState
 from ursa.prompt_library.execution_prompts import recap_prompt
+from ursa.sandbox import network_access_enabled
 from ursa.util.events import AgentEvents, ToolEvents
 
 documenter_prompt = """
@@ -118,7 +119,7 @@ class SimulatorAgent(BaseAgent[State]):
         self.recap_prompt = recap_prompt
         self.log_state = log_state
         self.embedding = embedding
-        self.use_web = use_web
+        self.use_web = use_web and network_access_enabled()
         self.documenter = ChatAgent(
             llm=llm,
             workspace=self.workspace,

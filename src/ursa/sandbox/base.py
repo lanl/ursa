@@ -24,6 +24,39 @@ export URSA_SBX=0
 """.strip()
 
 
+def network_access_enabled() -> bool:
+    """Return whether URSA's global network policy permits network access."""
+    return os.getenv("URSA_NETWORK_ACCESS", "1") == "1"
+
+
+def validate_network_sandbox_configuration() -> None:
+    """Reject no-network settings that cannot provide command isolation."""
+    if network_access_enabled():
+        return
+    policy = "URSA_NETWORK_ACCESS=0"
+    if platform.system() == "Windows":
+        raise RuntimeError(
+            f"{policy} cannot provide command network protection on Windows "
+            "because URSA does not currently implement a Windows sandbox. "
+            "Unset the network policy variables or run URSA on Linux/macOS "
+            "with URSA_SBX=1."
+        )
+    if os.getenv("URSA_SBX", "1") != "1":
+        raise RuntimeError(
+            f"{policy} is incompatible with URSA_SBX=0 because command "
+            "network isolation requires the sandbox. Set URSA_SBX=1, or "
+            "unset URSA_NETWORK_ACCESS if network "
+            "isolation is not wanted."
+        )
+    if os.getenv("URSA_SAFETY_LEVEL", "").strip().lower() == "yolo":
+        raise RuntimeError(
+            f"{policy} is incompatible with URSA_SAFETY_LEVEL=yolo because "
+            "yolo disables the command sandbox. Use URSA_SAFETY_LEVEL=none "
+            "to skip model safety checks while retaining URSA_SBX=1, or "
+            "unset the network policy variables."
+        )
+
+
 def parse_extra_writable_paths(
     env_var: str = "URSA_EXTRA_WRITABLE_PATHS",
 ) -> list[Path]:
@@ -56,6 +89,7 @@ class BaseSandbox(ABC):
         from ursa.sandbox.linux import LinuxBwrapSandbox
         from ursa.sandbox.mac import MacSandbox
 
+        validate_network_sandbox_configuration()
         workspace = Path(cwd)
         if (
             os.getenv("URSA_SBX", "1") != "1"
@@ -71,7 +105,8 @@ class BaseSandbox(ABC):
         sandbox = backend(
             cwd=workspace,
             timeout=timeout,
-            access_network=os.getenv("URSA_ACCESS_NETWORK", "1") == "1",
+            access_network=network_access_enabled()
+            and os.getenv("URSA_ACCESS_NETWORK", "1") == "1",
             extra_writable_paths=parse_extra_writable_paths(),
             tty=tty,
         )

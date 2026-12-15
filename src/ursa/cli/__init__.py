@@ -42,6 +42,7 @@ from ursa.cli.rag_management import (
     handle_rag_command,
 )
 from ursa.cli.self import add_self_subcommands
+from ursa.sandbox import validate_network_sandbox_configuration
 from ursa.util.http import inject_truststore_into_ssl
 
 set_parsing_settings(docstring_parse_attribute_docstrings=True)
@@ -154,6 +155,14 @@ def build_parser() -> ArgumentParser:
     )
 
     return parser
+
+
+def _validate_network_policy_or_exit() -> None:
+    try:
+        validate_network_sandbox_configuration()
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
+        raise SystemExit(2) from None
 
 
 def _initialize_hitl(config: UrsaConfig):
@@ -297,6 +306,7 @@ def main(args=None):
     if print_config(cfg, env_overrides, cli_overrides):
         exit(0)
 
+    _validate_network_policy_or_exit()
     ursa_config = merge_ursa_config(
         cfg,
         env_overrides=env_overrides,

@@ -19,11 +19,17 @@ To enable sandboxing on Linux and macOS, leave `URSA_SBX` unset or set it to `1`
 Set environment variables before launching URSA. The following examples use a
 POSIX shell on Linux or macOS.
 
-Block network access for sandboxed commands:
+Disable built-in web/search and download tools and block network access for
+sandboxed commands:
 
 ```sh
-URSA_ACCESS_NETWORK=0 ursa
+URSA_NETWORK_ACCESS=0 ursa
 ```
+
+This policy requires Linux or macOS with `URSA_SBX=1`. To skip model safety
+checks while keeping network isolation, use `URSA_SAFETY_LEVEL=none`.
+The older `URSA_ACCESS_NETWORK=0` setting limits network access for sandboxed
+commands only.
 
 Allow writes to additional existing directories, such as a package cache or
 shared output folder:
