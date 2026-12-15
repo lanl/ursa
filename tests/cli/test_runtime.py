@@ -944,6 +944,7 @@ async def test_no_network_hides_acquisition_agents_from_tui(
         "chat",
         "arxiv",
         "execute",
+        "fm",
         "hypothesize",
         "plan",
         "web",

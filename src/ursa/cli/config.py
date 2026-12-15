@@ -1010,7 +1010,7 @@ def resolve_ursa_config(config: UrsaConfig) -> UrsaConfig:
                 agent_config["use_web"] = False
 
     if resolved.use_web:
-        for agent_name in ["chat", "execute", "deep_review", "prompt"]:
+        for agent_name in ["chat", "execute", "deep_review", "prompt", "fm"]:
             resolved.agent_config.setdefault(agent_name, {}).setdefault(
                 "use_web", True
             )
