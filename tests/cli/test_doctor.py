@@ -11,6 +11,7 @@ from ursa.cli.config import UrsaConfig
 from ursa.cli.doctor import (
     CheckStatus,
     DoctorContext,
+    check_embedding_models,
     check_inference_providers,
     check_llm_models,
     check_mcp_server,
@@ -160,28 +161,101 @@ def test_complete_report_checks_every_section(monkeypatch, gateway_config):
     assert "/".join(item.name for item in report.checks) == (
         "Configuration/Inference providers/LLM model/Embedding model/MCP servers"
     )
+    assert [
+        leaf.message for leaf in report.leaves() if leaf.name == "Model listing"
+    ] == [
+        "Provider returned its model list",
+        "Provider returned its model list",
+        "Provider advertises 'claude'",
+        "Provider advertises 'embed'",
+    ]
     assert doctor_mod.run_doctor(config=gateway_config) == 0
 
 
-def test_model_listing_failures_are_reported_even_when_invocations_pass(
+def test_unused_openai_provider_reports_listing_failure_after_connection_passes(
     monkeypatch, gateway_config
 ):
+    openai_url = gateway_config.inference_providers["openai"].base_url
+
     def list_models(config):
+        if config.base_url == openai_url:
+            raise ConnectionError("catalog unavailable")
+        return []
+
+    monkeypatch.setattr(
+        doctor_mod, "probe_inference_provider", lambda _config: "Connected"
+    )
+    monkeypatch.setattr(
+        inference_providers, "list_provider_models", list_models
+    )
+    result = check_inference_providers(DoctorContext(gateway_config))
+    entries = {entry.name: entry for entry in result.checks}
+    assert entries["gateway"].status is CheckStatus.OK
+    assert entries["openai"].status is result.status is CheckStatus.ERROR
+    connection, listing = entries["openai"].checks
+    assert (connection.name, connection.status) == (
+        "Connection",
+        CheckStatus.OK,
+    )
+    assert (listing.name, listing.status) == (
+        "Model listing",
+        CheckStatus.ERROR,
+    )
+    assert "catalog unavailable" in listing.message
+
+
+@pytest.mark.parametrize(
+    ("section_name", "model_type", "detail"),
+    [
+        ("LLM model", "chat", "httpx2.Client"),
+        ("Embedding model", "embedding", "Model 'embed' is not available"),
+    ],
+)
+def test_model_listing_alone_can_fail_doctor(
+    monkeypatch, gateway_config, section_name, model_type, detail
+):
+    def list_models(config):
+        if model_type == "embedding":
+            return [inference_providers.ProviderModel("claude")]
         if inference_providers.model_listing_provider(config) == "anthropic":
             raise TypeError("Anthropic requires httpx2.Client")
-        return [inference_providers.ProviderModel("claude")]
+        return [inference_providers.ProviderModel("embed")]
 
     monkeypatch.setattr(
         inference_providers, "list_provider_models", list_models
     )
 
     report = doctor_mod.build_report(gateway_config)
-    chat, embedding = [
-        leaf for leaf in report.leaves() if leaf.status is CheckStatus.ERROR
+    assert report.status is CheckStatus.ERROR
+    [(failed_section, listing)] = [
+        (section.name, leaf)
+        for section in report.checks
+        for leaf in section.leaves()
+        if leaf.status is CheckStatus.ERROR
     ]
-    assert chat.name == embedding.name == "Model listing"
-    assert "httpx2.Client" in chat.message
-    assert "Model 'embed' is not available" in embedding.message
+    assert failed_section == section_name
+    assert listing.name == "Model listing"
+    assert f"Unable to validate {model_type} model" in listing.message
+    assert detail in listing.message
+
+
+def test_doctor_skips_listing_when_no_embedding_model_is_configured():
+    result = check_embedding_models(DoctorContext(UrsaConfig()))
+    assert result.as_dict() == {
+        "name": "Embedding model",
+        "status": "ok",
+        "message": "No embedding model is configured",
+    }
+
+
+def test_doctor_skips_external_checks_when_config_is_unavailable():
+    report = doctor_mod.build_report(config_error=ValueError("invalid config"))
+    configuration, *external = report.checks
+    assert configuration.status is CheckStatus.ERROR
+    assert all(
+        check.status is CheckStatus.WARN and not check.checks
+        for check in external
+    )
 
 
 _TOKEN = "mcp-secret-token"
