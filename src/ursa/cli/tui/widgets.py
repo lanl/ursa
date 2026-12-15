@@ -708,8 +708,6 @@ class ModelScreen(ModalScreen[ModelSelection | None]):
                 inference_provider=chat.inference_provider,
                 **direct_settings,
             )
-            if embedding.inference_provider is not None:
-                embedding = embedding.resolve_inference_provider(self.providers)
         self.embedding = embedding
         self.drafts: dict[str, ModelConfig] = {
             "chat": self.chat,
@@ -881,7 +879,9 @@ class ModelScreen(ModalScreen[ModelSelection | None]):
     ) -> None:
         await self._load_models("chat", self.chat, chat_generation)
         await self._load_models(
-            "embedding", self.embedding, embedding_generation
+            "embedding",
+            self.embedding if self.embedding_was_configured else self.chat,
+            embedding_generation,
         )
 
     def _request_model_load(

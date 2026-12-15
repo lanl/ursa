@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import logging
 import os
 import secrets
 import threading
@@ -199,26 +200,27 @@ class TermManager:
             del self._sessions[term_id]
 
     async def _close_all(self) -> None:
-        if self._closing is None:
-            self._closing = asyncio.create_task(self._drain())
-        closing = self._closing
+        if self._closing is not None:
+            await asyncio.shield(self._closing)
+            return
+        self._closing = asyncio.current_task()
         try:
-            await asyncio.shield(closing)
+            async with self._lifecycle:
+                ids = self.ids()
+                results = await asyncio.gather(
+                    *(self._close(term_id) for term_id in ids),
+                    return_exceptions=True,
+                )
         finally:
-            if self._closing is closing and closing.done():
-                self._closing = None
-
-    async def _drain(self) -> None:
-        async with self._lifecycle:
-            results = await asyncio.gather(
-                *(self._close(term_id) for term_id in self.ids()),
-                return_exceptions=True,
-            )
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
+            self._closing = None
+        for term_id, result in zip(ids, results, strict=True):
+            if isinstance(result, BaseException):
+                logging.error(
+                    "Failed to close terminal %s", term_id, exc_info=result
+                )
 
     async def close_all(self) -> None:
+        """Close every session, logging individual failures for retry at exit."""
         if self._loop is not None:
             await asyncio.shield(
                 asyncio.wrap_future(self._submit(self._close_all()))

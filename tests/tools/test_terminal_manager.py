@@ -55,6 +55,26 @@ async def test_registry_cap_close_and_unknown_id(tmp_path, monkeypatch):
     assert not manager.ids()
 
 
+async def test_shutdown_logs_failed_session_and_closes_others(
+    tmp_path, monkeypatch, caplog
+):
+    first = await manager.create("python -i", cwd=tmp_path)
+    second = await manager.create("python -i", cwd=tmp_path)
+
+    async def fail_close():
+        raise OSError("close failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(first, "close", fail_close)
+        await manager.close_all()
+
+    assert first.term_id in caplog.text
+    assert manager.ids() == (first.term_id,)
+    assert second.completion.done()
+    await manager.close_all()
+    assert not manager.ids()
+
+
 async def test_cancelled_creation_reclaims_session(tmp_path, monkeypatch):
     entered = threading.Event()
     release = threading.Event()

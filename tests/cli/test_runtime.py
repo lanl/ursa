@@ -910,6 +910,22 @@ async def test_hitl_first_use_reports_provider_validation_failure(
     await hitl.aclose()
 
 
+async def test_reconfigure_rejects_padded_name_before_provider_lookup(
+    tmp_path, monkeypatch
+):
+    hitl = HITL(UrsaConfig(workspace=tmp_path))
+    original = hitl.config.llm_model
+    validate = MagicMock()
+    monkeypatch.setattr("ursa.cli.runtime.validate_model_provider", validate)
+    try:
+        with pytest.raises(ValueError, match="Model name"):
+            await hitl.reconfigure_model(" openai:gpt-5.4 ", "openai")
+        validate.assert_not_called()
+        assert hitl.config.llm_model is original
+    finally:
+        await hitl.aclose()
+
+
 async def test_reconfigure_models_reports_validation_failure_without_change(
     tmp_path, monkeypatch
 ):
