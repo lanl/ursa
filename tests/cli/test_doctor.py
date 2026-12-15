@@ -11,11 +11,13 @@ from ursa.cli.config import UrsaConfig
 from ursa.cli.doctor import (
     CheckStatus,
     DoctorContext,
+    check_embedding_models,
     check_inference_providers,
     check_llm_models,
     check_mcp_server,
     check_mcp_servers,
 )
+from ursa.util import inference_providers
 
 
 @pytest.fixture(autouse=True)
@@ -75,10 +77,13 @@ def test_shared_key_is_resolved_once_and_redacted(monkeypatch):
     results = check_inference_providers(context), check_llm_models(context)
     assert reads == [("ursa", "shared")]
     assert token not in json.dumps([result.as_dict() for result in results])
-    assert results[0].checks[0].message == "rejected [REDACTED]"
+    connection, listing = results[0].checks[0].checks
+    assert connection.message == "rejected [REDACTED]"
+    assert "rejected [REDACTED]" in listing.message
 
 
-def test_external_probes_are_bounded(monkeypatch):
+def test_doctor_probes_unreferenced_providers_with_deadlines(monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     calls = []
 
     def timeout(probe, *args, timeout):
@@ -86,11 +91,19 @@ def test_external_probes_are_bounded(monkeypatch):
         raise TimeoutError("timed out")
 
     monkeypatch.setattr(doctor_mod, "run_probe_with_deadline", timeout)
-    context = DoctorContext(
-        SimpleNamespace(inference_providers={"provider": object()})
-    )
-    assert check_inference_providers(context).status is CheckStatus.ERROR
-    assert calls == [("probe_inference_provider", 30.0)]
+    config = UrsaConfig.model_validate({
+        "inference_providers": {"unused": {}},
+        "llm_model": {"model": "openai:direct"},
+    })
+    result = check_inference_providers(DoctorContext(config))
+    entries = {entry.name: entry for entry in result.checks}
+    assert entries["unused"].status is CheckStatus.ERROR
+    assert entries["openai"].status is CheckStatus.ERROR
+    assert "OPENAI_API_KEY" in entries["openai"].message
+    assert calls == [
+        ("probe_inference_provider", 30.0),
+        ("probe_model_listing", 30.0),
+    ]
 
 
 def test_non_mcp_http_endpoint_is_a_normal_check_failure(monkeypatch):
@@ -116,30 +129,133 @@ def test_non_mcp_http_endpoint_is_a_normal_check_failure(monkeypatch):
     )
 
 
-def test_complete_report_checks_every_section(monkeypatch):
-    config = UrsaConfig.model_validate({
-        "inference_providers": {"company": {}},
+@pytest.fixture
+def gateway_config(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    for probe in (
+        "probe_chat_config",
+        "probe_embedding_model",
+        "probe_mcp_server",
+    ):
+        monkeypatch.setattr(doctor_mod, probe, lambda *args: "ok")
+    return UrsaConfig.model_validate({
+        "inference_providers": {"gateway": {}},
         "llm_model": {
-            "model": "chat-test",
-            "model_provider": "openai",
-            "inference_provider": "company",
+            "model": "anthropic:claude",
+            "inference_provider": "gateway",
         },
-        "emb_model": {
-            "model": "embedding-test",
-            "model_provider": "openai",
-            "inference_provider": "company",
-        },
+        "emb_model": {"model": "openai:embed", "inference_provider": "gateway"},
         "mcp_servers": {"tools": {"transport": "stdio", "command": "tool"}},
-    })
+    }).resolve()
+
+
+def test_complete_report_checks_every_section(monkeypatch, gateway_config):
+    catalog = [
+        inference_providers.ProviderModel(name) for name in ("claude", "embed")
+    ]
     monkeypatch.setattr(
-        doctor_mod, "run_probe_with_deadline", lambda *_a, **_k: "ok"
+        inference_providers, "list_provider_models", lambda _config: catalog
     )
-    report = doctor_mod.build_report(config)
+    report = doctor_mod.build_report(gateway_config)
     assert report.status is CheckStatus.OK
     assert "/".join(item.name for item in report.checks) == (
         "Configuration/Inference providers/LLM model/Embedding model/MCP servers"
     )
-    assert doctor_mod.run_doctor(config=config) == 0
+    assert [
+        leaf.message for leaf in report.leaves() if leaf.name == "Model listing"
+    ] == [
+        "Provider returned its model list",
+        "Provider returned its model list",
+        "Provider advertises 'claude'",
+        "Provider advertises 'embed'",
+    ]
+    assert doctor_mod.run_doctor(config=gateway_config) == 0
+
+
+def test_unused_openai_provider_reports_listing_failure_after_connection_passes(
+    monkeypatch, gateway_config
+):
+    openai_url = gateway_config.inference_providers["openai"].base_url
+
+    def list_models(config):
+        if config.base_url == openai_url:
+            raise ConnectionError("catalog unavailable")
+        return []
+
+    monkeypatch.setattr(
+        doctor_mod, "probe_inference_provider", lambda _config: "Connected"
+    )
+    monkeypatch.setattr(
+        inference_providers, "list_provider_models", list_models
+    )
+    result = check_inference_providers(DoctorContext(gateway_config))
+    entries = {entry.name: entry for entry in result.checks}
+    assert entries["gateway"].status is CheckStatus.OK
+    assert entries["openai"].status is result.status is CheckStatus.ERROR
+    connection, listing = entries["openai"].checks
+    assert (connection.name, connection.status) == (
+        "Connection",
+        CheckStatus.OK,
+    )
+    assert (listing.name, listing.status) == (
+        "Model listing",
+        CheckStatus.ERROR,
+    )
+    assert "catalog unavailable" in listing.message
+
+
+@pytest.mark.parametrize(
+    ("section_name", "model_type", "detail"),
+    [
+        ("LLM model", "chat", "httpx2.Client"),
+        ("Embedding model", "embedding", "Model 'embed' is not available"),
+    ],
+)
+def test_model_listing_alone_can_fail_doctor(
+    monkeypatch, gateway_config, section_name, model_type, detail
+):
+    def list_models(config):
+        if model_type == "embedding":
+            return [inference_providers.ProviderModel("claude")]
+        if inference_providers.model_listing_provider(config) == "anthropic":
+            raise TypeError("Anthropic requires httpx2.Client")
+        return [inference_providers.ProviderModel("embed")]
+
+    monkeypatch.setattr(
+        inference_providers, "list_provider_models", list_models
+    )
+
+    report = doctor_mod.build_report(gateway_config)
+    assert report.status is CheckStatus.ERROR
+    [(failed_section, listing)] = [
+        (section.name, leaf)
+        for section in report.checks
+        for leaf in section.leaves()
+        if leaf.status is CheckStatus.ERROR
+    ]
+    assert failed_section == section_name
+    assert listing.name == "Model listing"
+    assert f"Unable to validate {model_type} model" in listing.message
+    assert detail in listing.message
+
+
+def test_doctor_skips_listing_when_no_embedding_model_is_configured():
+    result = check_embedding_models(DoctorContext(UrsaConfig()))
+    assert result.as_dict() == {
+        "name": "Embedding model",
+        "status": "ok",
+        "message": "No embedding model is configured",
+    }
+
+
+def test_doctor_skips_external_checks_when_config_is_unavailable():
+    report = doctor_mod.build_report(config_error=ValueError("invalid config"))
+    configuration, *external = report.checks
+    assert configuration.status is CheckStatus.ERROR
+    assert all(
+        check.status is CheckStatus.WARN and not check.checks
+        for check in external
+    )
 
 
 _TOKEN = "mcp-secret-token"
