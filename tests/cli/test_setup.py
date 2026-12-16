@@ -563,8 +563,17 @@ async def test_stdio_mcp_server_opens_and_switches_transport(app):
         editor = app.mcp_tabs.editors()[0]
         remote = editor.query_one(".mcp-remote-fields")
         local = editor.query_one(".mcp-local-fields")
-        assert remote.has_class("hidden") and not local.has_class("hidden")
+        await eventually(
+            pilot,
+            lambda: remote.has_class("hidden")
+            and not local.has_class("hidden"),
+            description="only the local command fields to show",
+        )
         transport = query(editor, f"#{editor.prefix}-transport", Select)
         transport.value = "streamable_http"
-        await pilot.pause()
-        assert local.has_class("hidden") and not remote.has_class("hidden")
+        await eventually(
+            pilot,
+            lambda: local.has_class("hidden")
+            and not remote.has_class("hidden"),
+            description="only the remote fields to show",
+        )
