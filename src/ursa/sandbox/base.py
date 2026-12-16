@@ -34,13 +34,6 @@ def validate_network_sandbox_configuration() -> None:
     if network_access_enabled():
         return
     policy = "URSA_NETWORK_ACCESS=0"
-    if platform.system() == "Windows":
-        raise RuntimeError(
-            f"{policy} cannot provide command network protection on Windows "
-            "because URSA does not currently implement a Windows sandbox. "
-            "Unset the network policy variables or run URSA on Linux/macOS "
-            "with URSA_SBX=1."
-        )
     if os.getenv("URSA_SBX", "1") != "1":
         raise RuntimeError(
             f"{policy} is incompatible with URSA_SBX=0 because command "
