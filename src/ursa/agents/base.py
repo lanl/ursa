@@ -25,7 +25,7 @@ import re
 import sqlite3
 import weakref
 from abc import ABC, abstractmethod
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import cached_property
@@ -114,6 +114,8 @@ _SYNC_CLOSE_STATE: ContextVar[_SyncCloseState | None] = ContextVar(
 _ASYNC_CLOSE_STATE: ContextVar[_SyncCloseState | None] = ContextVar(
     "ursa_async_close_state", default=None
 )
+# Per-context, so agents run side by side each get their own top-level run.
+_INVOKE_DEPTH: ContextVar[int] = ContextVar("ursa_invoke_depth", default=0)
 
 try:
     URSA_VERSION = importlib.metadata.version("ursa-ai")
@@ -269,9 +271,6 @@ class BaseAgent(Generic[TState], ABC):
             ...
     ```
     """
-
-    # This will be shared across all BaseAgent instances.
-    _invoke_depth: int = 0
 
     _TELEMETRY_KW = {
         "raw_debug",
@@ -677,12 +676,13 @@ class BaseAgent(Generic[TState], ABC):
         config: Optional[dict] = None,
         **kwargs: Any,
     ):
-        BaseAgent._invoke_depth += 1
         invoke_config = dict(config or {})
+        depth = _INVOKE_DEPTH.get() + 1
+        depth_token = _INVOKE_DEPTH.set(depth)
 
         try:
             # Start telemetry tracking for the top-level invocation
-            if BaseAgent._invoke_depth == 1:
+            if depth == 1:
                 self.telemetry.begin_run(
                     agent=self.name, thread_id=self.thread_id
                 )
@@ -722,10 +722,10 @@ class BaseAgent(Generic[TState], ABC):
 
         finally:
             # Clean up the invocation depth tracking
-            BaseAgent._invoke_depth -= 1
+            _INVOKE_DEPTH.reset(depth_token)
 
             # For the top-level invocation, finalize telemetry and generate outputs
-            if BaseAgent._invoke_depth == 0:
+            if depth == 1:
                 self.telemetry.render(
                     raw=raw_debug,
                     save_json=save_json,
@@ -752,11 +752,12 @@ class BaseAgent(Generic[TState], ABC):
         config: Optional[dict] = None,
         **kwargs: Any,
     ):
-        BaseAgent._invoke_depth += 1
         invoke_config = dict(config or {})
+        depth = _INVOKE_DEPTH.get() + 1
+        depth_token = _INVOKE_DEPTH.set(depth)
 
         try:
-            if BaseAgent._invoke_depth == 1:
+            if depth == 1:
                 self.telemetry.begin_run(
                     agent=self.name, thread_id=self.thread_id
                 )
@@ -785,9 +786,9 @@ class BaseAgent(Generic[TState], ABC):
             return await invoke_method(normalized, **invoke_config, **kwargs)
 
         finally:
-            BaseAgent._invoke_depth -= 1
+            _INVOKE_DEPTH.reset(depth_token)
 
-            if BaseAgent._invoke_depth == 0:
+            if depth == 1:
                 self.telemetry.render(
                     raw=raw_debug,
                     save_json=save_json,
@@ -1835,12 +1836,49 @@ class BaseAgent(Generic[TState], ABC):
             This method tracks invocation depth to properly handle nested agent calls
             and ensure telemetry is only rendered once at the top level.
         """
-        # Track invocation depth to handle nested agent calls
-        BaseAgent._invoke_depth += 1
+        # A suspended generator shares its caller's context, so the stream
+        # runs in one private copy; otherwise interleaved streams leak depth.
+        context = copy_context()
+        steps = self._tracked_stream(
+            inputs,
+            config,
+            raw_debug=raw_debug,
+            save_json=save_json,
+            save_otel=save_otel,
+            metrics_path=metrics_path,
+            save_raw_snapshot=save_raw_snapshot,
+            save_raw_records=save_raw_records,
+            **kwargs,
+        )
+        try:
+            while True:
+                try:
+                    chunk = context.run(next, steps)
+                except StopIteration:
+                    return
+                yield chunk
+        finally:
+            context.run(steps.close)
+
+    def _tracked_stream(
+        self,
+        inputs: InputLike,
+        config: Any | None,
+        *,
+        raw_debug: bool,
+        save_json: bool | None,
+        save_otel: bool | None,
+        metrics_path: str | None,
+        save_raw_snapshot: bool | None,
+        save_raw_records: bool | None,
+        **kwargs: Any,
+    ) -> Iterator[Any]:
+        depth = _INVOKE_DEPTH.get() + 1
+        _INVOKE_DEPTH.set(depth)
 
         try:
             # Start telemetry tracking for top-level invocations only
-            if BaseAgent._invoke_depth == 1:
+            if depth == 1:
                 self.telemetry.begin_run(
                     agent=self.name, thread_id=self.thread_id
                 )
@@ -1852,10 +1890,10 @@ class BaseAgent(Generic[TState], ABC):
 
         finally:
             # Decrement invocation depth when exiting
-            BaseAgent._invoke_depth -= 1
+            _INVOKE_DEPTH.set(depth - 1)
 
             # Render telemetry data only for top-level invocations
-            if BaseAgent._invoke_depth == 0:
+            if depth == 1:
                 self.telemetry.render(
                     raw=raw_debug,
                     save_json=save_json,
