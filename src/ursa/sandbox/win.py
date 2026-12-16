@@ -1,10 +1,10 @@
 import json
-import os
 import subprocess
 import tempfile
 from pathlib import Path
 
 from ursa.sandbox.base import BaseSandbox, SandboxError, _disable_sbx_suggestion
+from ursa_dev import _wxc_exec_path, install_wxc_exec
 
 
 class WindowsSandbox(BaseSandbox):
@@ -16,18 +16,19 @@ class WindowsSandbox(BaseSandbox):
 
     @property
     def sbx_path(self) -> str:
-        value = os.getenv("WXC_EXEC_PATH")
-        if value is None:
-            raise SandboxError(
-                f"WXC_EXEC_PATH env var not found. {_disable_sbx_suggestion}"
-            )
-        path = Path(value).resolve()
-        if path.is_file():
-            return str(path)
-        else:
-            raise SandboxError(
-                f"{path} does not exist. {_disable_sbx_suggestion}"
-            )
+        # TODO (alui, 12/16/2026):
+        # Add wxc-exec.exe to ursa whl.
+        if not _wxc_exec_path().is_file():
+            try:
+                print(  # noqa
+                    "wxc-exec.exe not found. Attempting to install for sandboxing."
+                )
+                install_wxc_exec()
+            except Exception:
+                raise SandboxError(
+                    f"Could not download wxc-exec.exe. {_disable_sbx_suggestion}"
+                )
+        return str(_wxc_exec_path().resolve())
 
     def __init__(
         self,
@@ -76,7 +77,7 @@ class WindowsSandbox(BaseSandbox):
             }
         return config
 
-    def execute(self, cmd: str) -> str:
+    def execute(self, cmd: str):
         """Run system command in powershell.
 
         You can safely ignore and HIDE the following error:
@@ -102,7 +103,7 @@ class WindowsSandbox(BaseSandbox):
                 text=True,
                 capture_output=True,
             )
-            return f"{result.stdout}\n{result.stderr}"
+            return result
 
     def is_working(self) -> bool:
         return self.sbx_path is not None

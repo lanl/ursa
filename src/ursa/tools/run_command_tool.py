@@ -16,6 +16,7 @@ from ursa.sandbox import (
     MacSandbox,
     NoSandbox,
     SandboxError,
+    WindowsSandbox,
     _disable_sbx_suggestion,
     network_access_enabled,
     parse_extra_writable_paths,
@@ -169,11 +170,13 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
                         timeout=timeout,
                     )
                 case "Windows", _, 1:
-                    # TODO: Implement WindowsSandbox
-                    raise SandboxError(
-                        f"Unsupported platform {pf} for sandboxing. "
-                        + _disable_sbx_suggestion
+                    sbx = WindowsSandbox(
+                        cwd=workspace_dir,
+                        access_network=access_network,
+                        extra_writable_paths=extra_writable_paths,
+                        timeout=timeout,
                     )
+
                 case _, _, _:
                     raise SandboxError(
                         f"Unsupported platform {pf} for sandboxing."
