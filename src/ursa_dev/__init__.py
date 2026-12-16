@@ -97,7 +97,7 @@ def install_wxc_exec(
                 / "wxc-exec.exe",
                 _wxc_exec_path(),
             )
-        print("Installed to ", _wxc_exec_path)  # noqa
+        print("Installed to ", _wxc_exec_path())  # noqa
 
 
 @app.command()

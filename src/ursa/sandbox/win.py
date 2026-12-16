@@ -7,6 +7,20 @@ from ursa.sandbox.base import BaseSandbox, SandboxError, _disable_sbx_suggestion
 from ursa_dev import _wxc_exec_path, install_wxc_exec
 
 
+# In python>=3.12, os.listdrives() can be used instead.
+def get_drives() -> list[str]:
+    import ctypes
+    import string
+
+    drives = []
+    bitmask = ctypes.windll.kernel32.GetLogicalDrives()
+    for letter in string.ascii_uppercase:
+        if bitmask & 1:
+            drives.append(f"{letter}:\\")
+        bitmask >>= 1
+    return drives
+
+
 class WindowsSandbox(BaseSandbox):
     """MXC Sandbox on Windows."""
 
@@ -66,7 +80,7 @@ class WindowsSandbox(BaseSandbox):
             },
             "filesystem": {
                 # TODO: Make the readonlyPaths configurable.
-                "readonlyPaths": ["C:\\"],
+                "readonlyPaths": get_drives(),
                 "readwritePaths": writable_paths,
             },
             "ui": {"disable": False},
@@ -74,7 +88,7 @@ class WindowsSandbox(BaseSandbox):
         if not allow_network:
             config["network"] = {
                 "egress": {"default": "deny"},
-                "ingress": {":default": "deny", "hostLoopback": "deny"},
+                "ingress": {"default": "deny", "hostLoopback": "deny"},
             }
         return config
 
