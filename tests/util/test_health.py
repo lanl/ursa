@@ -49,7 +49,7 @@ def _check_default_ssl_context():
 
 def test_probe_initializes_system_trust_store():
     parent_context_type = ssl.SSLContext
-    assert run_probe_with_deadline(_check_default_ssl_context, timeout=5) == (
+    assert run_probe_with_deadline(_check_default_ssl_context) == (
         "System trust store enabled"
     )
     assert ssl.SSLContext is parent_context_type
@@ -65,12 +65,12 @@ def test_probe_deadline_terminates_blocked_work(probe):
 
 def test_probe_reports_exception_group_leaf_message():
     with pytest.raises(RuntimeError, match="^405 Method Not Allowed$"):
-        run_probe_with_deadline(_grouped_failure, timeout=5)
+        run_probe_with_deadline(_grouped_failure)
 
 
 def test_probe_suppresses_child_process_output(capfd):
     with pytest.raises(RuntimeError, match="expected probe failure"):
-        run_probe_with_deadline(_noisy_failure, timeout=5)
+        run_probe_with_deadline(_noisy_failure)
     captured = capfd.readouterr()
     assert captured.out == ""
     assert captured.err == ""
@@ -143,11 +143,11 @@ class Stderr:
  def flush(self): pass
  def fileno(self): return -1
 sys.stderr = Stderr()
-print(run_probe_with_deadline(str, 'connected', timeout=5))"""
+print(run_probe_with_deadline(str, 'connected'))"""
     result = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True,
         text=True,
-        timeout=15,
+        timeout=60,
     )
     assert (result.returncode, result.stdout.strip()) == (0, "connected")

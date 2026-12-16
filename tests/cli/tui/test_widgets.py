@@ -1140,10 +1140,11 @@ model: custom-model
 model_provider: another_future_provider
 inference_provider: openai
 """
-        await pilot.pause()
-        await wait_for_yaml_debounce(pilot)
-
-        assert provider.value == "another_future_provider"
+        await eventually(
+            pilot,
+            lambda: provider.value == "another_future_provider",
+            description="the edited provider to apply",
+        )
         assert (
             "Not found: another_future_provider",
             "another_future_provider",
@@ -1158,10 +1159,11 @@ model: custom-model
 model_provider: openai
 inference_provider: openai
 """
-        await pilot.pause()
-        await wait_for_yaml_debounce(pilot)
-
-        assert provider.value == "openai"
+        await eventually(
+            pilot,
+            lambda: provider.value == "openai",
+            description="the edited provider to apply",
+        )
         assert not any(
             label.startswith("Not found:") for label, _ in provider._options
         )
