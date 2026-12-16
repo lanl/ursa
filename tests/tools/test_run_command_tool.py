@@ -1,6 +1,7 @@
 import os
 import signal
 import subprocess
+import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from langgraph.store.memory import InMemoryStore
 from tests.tools.utils import (
     ainvoke_with_event_recorder,
     ainvoke_with_parent_run,
+    invoke_with_parent_run,
     make_runtime,
 )
 from ursa.sandbox.base import (
@@ -23,6 +25,7 @@ from ursa.sandbox.mac import MacSandbox
 from ursa.tools.run_command_tool import (
     SafetyAssessment,
     _arun_command,
+    _fit_streams_to_budget,
     assess_command_safety,
     assess_command_safety_sync,
     run_command,
@@ -92,9 +95,12 @@ def _patch_safety_result(
         captured["schema"] = schema
 
         class Invoker:
-            async def ainvoke(self_inner, prompt):
+            def invoke(self_inner, prompt):
                 captured["prompt"] = prompt
                 return {"is_safe": is_safe, "reason": reason}
+
+            async def ainvoke(self_inner, prompt):
+                return self_inner.invoke(prompt)
 
         return Invoker()
 
@@ -657,3 +663,77 @@ def test_execution_agent_runs_command_with_sync_sqlite_and_model(tmp_path):
         message for message in result["messages"] if message.type == "tool"
     )
     assert message.content == "STDOUT:\nsync-ok\n\nSTDERR:\n"
+
+
+def _run(command: str, tmp_path: Path, chat_model: BaseChatModel, **kwargs):
+    return invoke_with_parent_run(
+        lambda config: run_command.func(
+            command,
+            runtime=make_runtime(
+                tmp_path, llm=chat_model, config=config, **kwargs
+            ),
+        )
+    )
+
+
+def _python(code: str) -> str:
+    return f'"{sys.executable}" -c "{code}"'
+
+
+def test_run_command_reports_a_nonzero_exit_status(
+    monkeypatch, tmp_path: Path, chat_model: BaseChatModel
+):
+    _patch_safety_result(monkeypatch, chat_model, is_safe=True)
+
+    failed = _run(_python("raise SystemExit(3)"), tmp_path, chat_model)
+    passed = _run(_python("raise SystemExit(0)"), tmp_path, chat_model)
+
+    assert failed == "STDOUT:\n\nSTDERR:\n\nEXIT CODE: 3"
+    assert passed == "STDOUT:\n\nSTDERR:\n"
+
+
+def test_run_command_keeps_a_short_error_next_to_a_long_stdout(
+    monkeypatch, tmp_path: Path, chat_model: BaseChatModel
+):
+    _patch_safety_result(monkeypatch, chat_model, is_safe=True)
+    error = "ValueError: learning rate must be positive"
+    script = (
+        "import sys; print('ok ' * 20000); "
+        f"sys.stderr.write('{error}'); sys.exit(1)"
+    )
+
+    result = _run(_python(script), tmp_path, chat_model, limit=2000)
+
+    stdout_body = result.split("STDOUT:\n", 1)[1].split("\nSTDERR:\n", 1)[0]
+    assert "... [snipped" in stdout_body
+    assert result.endswith(f"\nSTDERR:\n{error}\nEXIT CODE: 1")
+
+
+def test_run_command_counts_the_exit_status_against_the_limit(
+    monkeypatch, tmp_path: Path, chat_model: BaseChatModel
+):
+    _patch_safety_result(monkeypatch, chat_model, is_safe=True)
+    script = "import sys; sys.stdout.write('A' * 983); sys.exit(3)"
+
+    result = _run(_python(script), tmp_path, chat_model, limit=1000)
+
+    assert result.count("A") == 983 - len("\nEXIT CODE: 3")
+
+
+@pytest.mark.parametrize(
+    "stdout_chars, stderr_chars, kept",
+    [
+        (5000, 40, (943, 40)),
+        (40, 5000, (40, 943)),
+        (5000, 5000, (491, 492)),
+        (600, 700, (491, 492)),
+    ],
+)
+def test_fit_streams_keeps_up_to_half_the_budget_for_the_shorter_stream(
+    stdout_chars, stderr_chars, kept
+):
+    stdout, stderr = _fit_streams_to_budget(
+        "A" * stdout_chars, "B" * stderr_chars, 1000
+    )
+
+    assert (stdout.count("A"), stderr.count("B")) == kept

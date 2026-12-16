@@ -113,6 +113,7 @@ def _command_settings(query: str) -> tuple[str, int] | str:
 def _run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     """Run a shell command in the workspace and return its stdout and stderr.
 
+    Nonzero exit statuses are reported after stderr as "EXIT CODE:".
     Output is truncated to the tool character budget. Commands time out after
     URSA_COMMAND_TIMEOUT_SECONDS (default 600000 seconds).
     """
@@ -168,6 +169,7 @@ def _execute_command(
     )
 
     error = None
+    exit_status = ""
     try:
         with events.range(
             "execute",
@@ -182,11 +184,14 @@ def _execute_command(
             )
             result = sandbox.execute(query)
             stdout, stderr = result.stdout, result.stderr
+            returncode = getattr(result, "returncode", None)
+            if returncode:
+                exit_status = f"\nEXIT CODE: {returncode}"
             # Fit BOTH streams under a single overall cap
             stdout_fit, stderr_fit = _fit_streams_to_budget(
                 stdout,
                 stderr,
-                runtime.context.tool_character_limit,
+                runtime.context.tool_character_limit - len(exit_status),
             )
             artifacts = [
                 event_artifact(
@@ -201,7 +206,7 @@ def _execute_command(
                 if content
             ]
             span.update(
-                returncode=getattr(result, "returncode", None),
+                returncode=returncode,
                 stdout_chars=len(stdout),
                 stderr_chars=len(stderr),
                 stdout_truncated=stdout_fit != stdout,
@@ -219,7 +224,7 @@ def _execute_command(
         stdout_fit, stderr_fit = _fit_streams_to_budget(
             "", error, runtime.context.tool_character_limit
         )
-    return f"STDOUT:\n{stdout_fit}\nSTDERR:\n{stderr_fit}"
+    return f"STDOUT:\n{stdout_fit}\nSTDERR:\n{stderr_fit}{exit_status}"
 
 
 def _fit_streams_to_budget(stdout: str, stderr: str, total_budget: int):
@@ -239,9 +244,12 @@ def _fit_streams_to_budget(stdout: str, stderr: str, total_budget: int):
     if len(stdout) + len(stderr) <= budget:
         return stdout, stderr
 
-    total_len = max(1, len(stdout) + len(stderr))
-    stdout_budget = int(budget * (len(stdout) / total_len))
-    stderr_budget = budget - stdout_budget
+    # A proportional split would cut a one-line error next to a long stdout
+    # down to a few characters, so the shorter stream keeps up to half.
+    stderr_budget = min(
+        len(stderr), max((budget + 1) // 2, budget - len(stdout))
+    )
+    stdout_budget = budget - stderr_budget
 
     stdout_snip, _ = _snip_text(stdout, stdout_budget)
     stderr_snip, _ = _snip_text(stderr, stderr_budget)
