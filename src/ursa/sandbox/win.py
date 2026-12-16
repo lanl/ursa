@@ -24,7 +24,7 @@ class WindowsSandbox(BaseSandbox):
                     "wxc-exec.exe not found. Attempting to install for sandboxing."
                 )
                 install_wxc_exec()
-            except Exception:
+            except Exception:  # noqa
                 raise SandboxError(
                     f"Could not download wxc-exec.exe. {_disable_sbx_suggestion}"
                 )
