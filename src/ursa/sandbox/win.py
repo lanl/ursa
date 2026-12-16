@@ -101,8 +101,8 @@ class WindowsSandbox(BaseSandbox):
             file.write(json.dumps(content))
             file.flush()
             result = subprocess.run(
-                f"{self.sbx_path} {file.name}",
-                shell=True,
+                [self.sbx_path, file.name],
+                shell=False,
                 check=False,
                 text=True,
                 capture_output=True,
