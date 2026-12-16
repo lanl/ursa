@@ -55,6 +55,17 @@ class TextualEventHandler(AsyncCallbackHandler):
     ) -> None:
         """Apply callback data on Textual's event-loop thread."""
         data.setdefault("_received_at", monotonic())
+        if data.get("tool") == "term" and data.get("phase") != "start":
+            # Other terminal launches may still be in flight.
+            command = next(
+                (
+                    call.get("cmd") or "terminal command"
+                    for call in reversed(self.tools.values())
+                    if call["tool"] == "term"
+                ),
+                None,
+            )
+            data["message"] = f"Running {command}" if command else "Thinking…"
         agent_path = data.get("_agent_path") or self._agent_path(metadata)
         if agent_path:
             data["_agent_path"] = agent_path

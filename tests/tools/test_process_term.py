@@ -33,6 +33,7 @@ async def test_program_can_be_answered_after_separate_wait(tmp_path):
         "reason"
     ] == "matched"
     assert arrived["cursor"] is None and arrived["rows"] is None
+    assert (await manager.read(term_id))["reason"] == "read"
     assert (await manager.read(term_id, until="absent", timeout=0.02))[
         "reason"
     ] == "timeout"
@@ -72,6 +73,8 @@ async def test_unsupported_screen_input_and_cancelled_wait(tmp_path):
     with pytest.raises(NotImplementedError, match="Ghostty"):
         await manager.click(session.term_id, 0, 0)
     with pytest.raises(NotImplementedError, match="Ghostty"):
+        await manager.scroll(session.term_id, 0, 0, 1)
+    with pytest.raises(NotImplementedError, match="Ghostty"):
         await manager.resize(session.term_id, 10, 80)
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(manager.wait(session.term_id), 0.01)
@@ -85,6 +88,30 @@ async def test_shell_reports_unmatched_quote(tmp_path):
     session = await manager.create('echo "', cwd=tmp_path)
     assert await asyncio.wait_for(manager.wait(session.term_id), 5) != 0
     assert (await manager.contents(session.term_id)).strip()
+
+
+async def test_read_validates_history_and_wait_modes(tmp_path):
+    session = await manager.create("python", cwd=tmp_path)
+    with pytest.raises(ValueError, match="offset"):
+        await manager.read(session.term_id, offset=-1)
+    with pytest.raises(ValueError, match="current screen"):
+        await manager.read(session.term_id, until="prompt", lines=1)
+    with pytest.raises(ValueError, match="timeout requires until"):
+        await manager.read(session.term_id, timeout=1)
+
+
+async def test_close_wakes_all_prompt_waiters(tmp_path):
+    session = process.ProcessTerm("test")
+    await session.start("python", tmp_path)
+    readers = [
+        asyncio.create_task(session.read(until=prompt, timeout=5))
+        for prompt in ("one", "two")
+    ]
+    await asyncio.sleep(0)
+    await session.close()
+    for reader in readers:
+        with pytest.raises(KeyError, match="test"):
+            await reader
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX subprocess pipes")

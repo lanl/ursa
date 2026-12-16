@@ -302,6 +302,11 @@ class ModelConfig(BaseModel):
         self, providers: dict[str, InferenceProviderConfig]
     ) -> Self:
         """Return a copy with provider defaults merged under model-specific overrides."""
+        # Editors use an empty model while drafting a selection.
+        if not self.model or self.model != self.model.strip():
+            raise ValueError(
+                "Model name must be nonempty and have no surrounding whitespace"
+            )
         if self.inference_provider is None:
             return self
 

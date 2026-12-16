@@ -5,16 +5,81 @@ import errno
 import os
 import select
 import signal
+import socket
 import subprocess
 from contextlib import closing
+from unittest.mock import Mock, call
 
 import pytest
 
+from ursa.tools.terminal import posix
 from ursa.tools.terminal.posix import reap_group
 
 pytestmark = pytest.mark.skipif(
     os.name != "posix", reason="POSIX process groups"
 )
+
+
+async def test_waitid_polls_without_releasing_the_group_leader(monkeypatch):
+    system = Mock(P_PID=1, WEXITED=2, WNOHANG=4, WNOWAIT=8)
+    system.waitid.side_effect = [None, object()]
+    system.waitpid.return_value = (123, 7 << 8)
+    system.waitstatus_to_exitcode = os.waitstatus_to_exitcode
+    monkeypatch.setattr(posix, "os", system)
+
+    assert await reap_group(123) == 7
+    poll = call.waitid(
+        system.P_PID, 123, system.WEXITED | system.WNOHANG | system.WNOWAIT
+    )
+    assert system.mock_calls == [
+        poll,
+        poll,
+        call.killpg(123, signal.SIGKILL),
+        call.waitpid(123, 0),
+    ]
+
+
+@pytest.mark.parametrize("already_exited", [False, True])
+async def test_kqueue_reaps_only_after_exit_notification(
+    monkeypatch, already_exited
+):
+    # Exercise the macOS fallback on hosts without a native kqueue. A real
+    # descriptor lets the event loop deliver the deferred notification.
+    system = Mock(spec=["killpg", "waitpid", "waitstatus_to_exitcode"])
+    system.waitpid.return_value = (123, 7 << 8)
+    system.waitstatus_to_exitcode = os.waitstatus_to_exitcode
+    monkeypatch.setattr(posix, "os", system)
+    events = Mock(KQ_EV_ADD=1, KQ_EV_ONESHOT=2)
+    monkeypatch.setattr(posix, "select", events)
+    queue = events.kqueue.return_value
+    queue.control.return_value = [object()] if already_exited else []
+    reader, writer = socket.socketpair()
+    with reader, writer:
+        queue.fileno.return_value = reader.fileno()
+        task = asyncio.create_task(reap_group(123))
+        await asyncio.sleep(0)
+        if already_exited:
+            assert task.done()
+            queue.fileno.assert_not_called()
+        else:
+            system.killpg.assert_not_called()
+            system.waitpid.assert_not_called()
+            writer.sendall(b"exit")
+        assert await asyncio.wait_for(task, 2) == 7
+        assert not asyncio.get_running_loop().remove_reader(reader.fileno())
+
+    events.kevent.assert_called_once_with(
+        123,
+        filter=events.KQ_FILTER_PROC,
+        flags=events.KQ_EV_ADD | events.KQ_EV_ONESHOT,
+        fflags=events.KQ_NOTE_EXIT,
+    )
+    queue.control.assert_called_once_with([events.kevent.return_value], 1, 0)
+    queue.close.assert_called_once_with()
+    assert system.mock_calls == [
+        call.killpg(123, signal.SIGKILL),
+        call.waitpid(123, 0),
+    ]
 
 
 @pytest.mark.parametrize(

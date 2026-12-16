@@ -74,8 +74,8 @@ def _term(cmd: TextArg, runtime: ToolRuntime[AgentContext]) -> LaunchResult:
     """Run a shell command in the workspace.
 
     Short commands return their output. Slow commands and large results return
-    a term_id for term_read, term_send, and term_close. A command waiting for
-    input keeps running when the foreground wait expires.
+    a term_id for term_read, term_send, and term_close. Launch jobs directly
+    without a trailing &. Programs waiting for input keep running.
     """
     workspace, query = _launch_inputs(cmd, runtime)
     decision = assess_command_safety_sync(query, runtime)
@@ -98,6 +98,22 @@ term = StructuredTool.from_function(
 )
 
 
+async def _foreground_output(term_id: str) -> str | None:
+    """Return the complete output if it fits both the time and output budgets."""
+    try:
+        async with asyncio.timeout(TERM_TIMEOUT):
+            await term_manager.wait(term_id)
+            output = await term_manager.contents(term_id)
+    except TimeoutError:
+        return None
+    if (
+        len(output.encode()) >= TERM_MAX_BYTES
+        or len(output.splitlines()) >= TERM_MAX_LINES
+    ):
+        return None
+    return output
+
+
 async def _launch(
     cmd: str, workspace: Path, assessment: SafetyAssessment
 ) -> LaunchResult:
@@ -107,29 +123,21 @@ async def _launch(
     with _tool_errors():
         terminal = await term_manager.create(cmd, cwd=workspace)
     term_id = terminal.term_id
-    retained = False
     with _tool_errors(term_id):
+        retained = False
         try:
-            try:
-                async with asyncio.timeout(TERM_TIMEOUT):
-                    await term_manager.wait(term_id)
-                    output = await term_manager.contents(term_id)
-            except TimeoutError:
-                pass
-            else:
-                if (
-                    len(output.encode()) < TERM_MAX_BYTES
-                    and len(output.splitlines()) < TERM_MAX_LINES
-                ):
-                    return output, None
-            retained = True
+            output = await _foreground_output(term_id)
+            if output is not None:
+                return output, None
+            # Only the artifact identifies a session. Output can itself be JSON.
             session = {"term_id": term_id}
+            retained = True
             return session, session
         finally:
             if not retained:
-                # A cancelled or failed launch cannot hand its ID to the caller.
+                # Also reclaim failed and cancelled launches.
                 with suppress(KeyError):
-                    await asyncio.shield(term_manager.remove(term_id))
+                    await term_manager.remove(term_id)
 
 
 def _session_tool(action):
@@ -155,7 +163,7 @@ async def term_read(
     For history, skip offset trailing lines and return up to lines preceding them.
     Alternatively, supply until to wait for literal text in the current view.
     The wait returns on match, process exit, or timeout (seconds). The reason
-    field identifies which occurred.
+    field identifies which occurred. Close the session after reading its result.
     """
     with _tool_errors(term_id):
         return await term_manager.read(

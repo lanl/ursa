@@ -55,11 +55,12 @@ async def await_screen(
     *,
     timeout: float = UI_TIMEOUT,
 ) -> ScreenType:
-    """Wait for a particular screen type to become current."""
+    """Wait for the current screen and its children to finish mounting."""
     await eventually(
         pilot,
-        lambda: isinstance(pilot.app.screen, screen_type),
-        description=f"{screen_type.__name__} to become current",
+        lambda: isinstance(pilot.app.screen, screen_type)
+        and pilot.app.screen.is_mounted,
+        description=f"{screen_type.__name__} to become current and mount",
         timeout=timeout,
     )
     return cast(ScreenType, pilot.app.screen)

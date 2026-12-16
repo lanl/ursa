@@ -7,9 +7,7 @@ from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
 from ursa.agents.base import AgentContext
-from ursa.prompt_library.safety_prompts import (
-    get_safety_prompt,
-)
+from ursa.prompt_library.safety_prompts import get_safety_prompt
 from ursa.sandbox import BaseSandbox
 from ursa.util.events import ToolEvents
 from ursa.util.rendering import event_artifact
@@ -113,30 +111,17 @@ def _command_settings(query: str) -> tuple[str, int] | str:
 
 
 def _run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
-    """Execute a shell command in the workspace and return its combined output.
+    """Run a shell command in the workspace and return its stdout and stderr.
 
-    Runs the specified command using the platform sandbox, captures stdout
-    and stderr, enforces a maximum character budget,
-    and formats both streams into a single string. KeyboardInterrupt during
-    execution is caught and reported.
-
-    The command timeout defaults to 600000 seconds. Users can set
-    URSA_COMMAND_TIMEOUT_SECONDS to a positive integer to override it.
-
-    Args:
-        query: The shell command to execute.
-
-    Returns:
-        A formatted string with "STDOUT:" followed by the truncated stdout and
-        "STDERR:" followed by the truncated stderr. A command that exits with
-        a nonzero status adds "EXIT CODE:" followed by that status.
+    Nonzero exit statuses are reported after stderr as "EXIT CODE:".
+    Output is truncated to the tool character budget. Commands time out after
+    URSA_COMMAND_TIMEOUT_SECONDS (default 600000 seconds).
     """
     settings = _command_settings(query)
     if isinstance(settings, str):
         return settings
     query, timeout = settings
-    level = os.getenv("URSA_SAFETY_LEVEL", "default")
-    result = assess_command_safety_sync(query, runtime, level=level)
+    result = assess_command_safety_sync(query, runtime)
     return _execute_command(query, runtime, timeout, result)
 
 
@@ -145,8 +130,7 @@ async def _arun_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
     if isinstance(settings, str):
         return settings
     query, timeout = settings
-    level = os.getenv("URSA_SAFETY_LEVEL", "default")
-    result = await assess_command_safety(query, runtime, level=level)
+    result = await assess_command_safety(query, runtime)
     return await asyncio.to_thread(
         _execute_command, query, runtime, timeout, result
     )
@@ -185,6 +169,8 @@ def _execute_command(
         reason=safety_result.reason,
     )
 
+    error = None
+    exit_status = ""
     try:
         with events.range(
             "execute",
@@ -199,15 +185,13 @@ def _execute_command(
             )
             result = sandbox.execute(query)
             stdout, stderr = result.stdout, result.stderr
-            stdout = stdout.encode("utf-8", errors="ignore").decode("utf-8")
-            stderr = stderr.encode("utf-8", errors="ignore").decode("utf-8")
             returncode = getattr(result, "returncode", None)
             if returncode:
                 exit_status = f"\nEXIT CODE: {returncode}"
             # Fit BOTH streams under a single overall cap
             stdout_fit, stderr_fit = _fit_streams_to_budget(
-                stdout or "",
-                stderr or "",
+                stdout,
+                stderr,
                 runtime.context.tool_character_limit - len(exit_status),
             )
             artifacts = [
@@ -224,33 +208,23 @@ def _execute_command(
             ]
             span.update(
                 returncode=returncode,
-                stdout_chars=len(stdout or ""),
-                stderr_chars=len(stderr or ""),
-                stdout_truncated=stdout_fit != (stdout or ""),
-                stderr_truncated=stderr_fit != (stderr or ""),
+                stdout_chars=len(stdout),
+                stderr_chars=len(stderr),
+                stdout_truncated=stdout_fit != stdout,
+                stderr_truncated=stderr_fit != stderr,
                 **({"artifacts": artifacts} if artifacts else {}),
             )
     except subprocess.TimeoutExpired:
-        stdout_fit, stderr_fit = _fit_streams_to_budget(
-            "",
-            f"Command timed out after {timeout} seconds.",
-            runtime.context.tool_character_limit,
-        )
+        error = f"Command timed out after {timeout} seconds."
     except KeyboardInterrupt:
-        stdout, stderr = "", "KeyboardInterrupt:"
-        stdout_fit, stderr_fit = _fit_streams_to_budget(
-            stdout,
-            stderr,
-            runtime.context.tool_character_limit,
-        )
+        error = "KeyboardInterrupt:"
     except Exception as exc:  # noqa: BLE001
-        stdout, stderr = "", f"{type(exc).__name__}: {exc}"
-        stdout_fit, stderr_fit = _fit_streams_to_budget(
-            stdout,
-            stderr,
-            runtime.context.tool_character_limit,
-        )
+        error = f"{type(exc).__name__}: {exc}"
 
+    if error is not None:
+        stdout_fit, stderr_fit = _fit_streams_to_budget(
+            "", error, runtime.context.tool_character_limit
+        )
     return f"STDOUT:\n{stdout_fit}\nSTDERR:\n{stderr_fit}{exit_status}"
 
 

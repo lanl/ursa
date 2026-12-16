@@ -30,7 +30,10 @@ from ursa.sandbox.base import (
 from ursa.sandbox.mac import MacSandbox
 from ursa.tools.run_command_tool import (
     SafetyAssessment,
+    _arun_command,
     _fit_streams_to_budget,
+    assess_command_safety,
+    assess_command_safety_sync,
     run_command,
 )
 
@@ -74,6 +77,10 @@ def test_no_network_policy_rejects_yolo(monkeypatch):
         RuntimeError, match="incompatible with URSA_SAFETY_LEVEL=yolo"
     ):
         validate_network_sandbox_configuration()
+
+
+def _unexpected_call(*args, **kwargs):
+    raise AssertionError(f"Unexpected call with {args!r} {kwargs!r}")
 
 
 def _patch_safety_result(
@@ -123,15 +130,11 @@ async def test_run_command_invokes_subprocess_in_workspace(
         return SimpleNamespace(stdout="output", stderr="", returncode=0)
 
     monkeypatch.setattr("ursa.sandbox.base._run_process_group", fake_run)
-    monkeypatch.setattr("ursa.sandbox.linux.subprocess.run", fake_run)
-    monkeypatch.setattr("ursa.sandbox.mac.subprocess.run", fake_run)
 
     caller_thread = threading.get_ident()
 
-    monkeypatch.setattr("ursa.tools.run_command_tool.subprocess.run", fake_run)
-
     result, recorder = await ainvoke_with_event_recorder(
-        run_command.coroutine,
+        _arun_command,
         "echo hi",
         runtime=make_runtime(
             tmp_path,
@@ -209,21 +212,9 @@ async def test_run_command_truncates_output(
             stdout=long_stdout, stderr=long_stderr
         ),
     )
-    monkeypatch.setattr(
-        "ursa.sandbox.linux.subprocess.run",
-        lambda *args, **kwargs: SimpleNamespace(
-            stdout=long_stdout, stderr=long_stderr
-        ),
-    )
-    monkeypatch.setattr(
-        "ursa.sandbox.mac.subprocess.run",
-        lambda *args, **kwargs: SimpleNamespace(
-            stdout=long_stdout, stderr=long_stderr
-        ),
-    )
 
     result = await ainvoke_with_parent_run(
-        lambda config: run_command.coroutine(
+        lambda config: _arun_command(
             "noop",
             runtime=make_runtime(
                 tmp_path,
@@ -252,10 +243,10 @@ async def test_run_command_rejects_invalid_timeout(
 ):
     monkeypatch.setenv("URSA_COMMAND_TIMEOUT_SECONDS", setting)
     monkeypatch.setattr(
-        "ursa.tools.run_command_tool.subprocess.run",
-        lambda *args, **kwargs: pytest.fail("Command must not execute"),
+        "ursa.sandbox.base._run_process_group",
+        _unexpected_call,
     )
-    result = await run_command.coroutine(
+    result = await _arun_command(
         "echo hi", make_runtime(tmp_path, llm=chat_model)
     )
     assert "Invalid URSA_COMMAND_TIMEOUT_SECONDS" in result
@@ -270,7 +261,7 @@ async def test_run_command_reports_timeout(monkeypatch, tmp_path, chat_model):
 
     monkeypatch.setattr("ursa.sandbox.base._run_process_group", expire)
     result = await ainvoke_with_parent_run(
-        lambda config: run_command.coroutine(
+        lambda config: _arun_command(
             "sleep 999",
             make_runtime(tmp_path, llm=chat_model, config=config),
         )
@@ -288,12 +279,8 @@ async def test_run_command_handles_keyboard_interrupt(
 
     monkeypatch.setattr("ursa.sandbox.base._run_process_group", raise_interrupt)
 
-    monkeypatch.setattr("ursa.sandbox.linux.subprocess.run", raise_interrupt)
-
-    monkeypatch.setattr("ursa.sandbox.mac.subprocess.run", raise_interrupt)
-
     result = await ainvoke_with_parent_run(
-        lambda config: run_command.coroutine(
+        lambda config: _arun_command(
             "sleep 1",
             runtime=make_runtime(
                 tmp_path,
@@ -319,30 +306,32 @@ async def test_run_command_returns_message_for_unicode_input(
     )
     monkeypatch.setattr(
         "ursa.sandbox.base._run_process_group",
-        lambda *args, **kwargs: pytest.fail(
-            "subprocess should not run for invalid input"
-        ),
+        _unexpected_call,
     )
 
-    monkeypatch.setattr(
-        "ursa.sandbox.linux.subprocess.run",
-        lambda *args, **kwargs: pytest.fail(
-            "subprocess should not run for invalid input"
-        ),
+    result = await _arun_command("ls café", runtime)
+    assert (
+        run_command.invoke({"query": "ls café", "runtime": runtime}) == result
     )
-
-    monkeypatch.setattr(
-        "ursa.sandbox.mac.subprocess.run",
-        lambda *args, **kwargs: pytest.fail(
-            "subprocess should not run for invalid input"
-        ),
-    )
-
-    result = await run_command.coroutine("ls café", runtime)
 
     assert result.startswith("Invalid query:")
     assert "U+00E9" in result
     assert "corrected ASCII string" in result
+
+
+async def test_explicit_safety_level_skips_the_model(
+    monkeypatch, tmp_path, chat_model
+):
+    monkeypatch.setenv("URSA_SAFETY_LEVEL", "default")
+    monkeypatch.setattr(
+        type(chat_model),
+        "with_structured_output",
+        _unexpected_call,
+    )
+    runtime = make_runtime(tmp_path, llm=chat_model)
+    sync = assess_command_safety_sync("echo hi", runtime, level="NONE")
+    assert sync.is_safe and sync.reason == "User set safety level to NONE"
+    assert await assess_command_safety("echo hi", runtime, level="NONE") == sync
 
 
 @pytest.mark.parametrize("use_async", [False, True], ids=["invoke", "ainvoke"])
@@ -386,23 +375,7 @@ async def test_run_command_blocks_commands_that_fail_safety_check(
     )
     monkeypatch.setattr(
         "ursa.sandbox.base._run_process_group",
-        lambda *args, **kwargs: pytest.fail(
-            "subprocess.run should not be called for unsafe commands"
-        ),
-    )
-
-    monkeypatch.setattr(
-        "ursa.sandbox.linux.subprocess.run",
-        lambda *args, **kwargs: pytest.fail(
-            "subprocess.run should not be called for unsafe commands"
-        ),
-    )
-
-    monkeypatch.setattr(
-        "ursa.sandbox.mac.subprocess.run",
-        lambda *args, **kwargs: pytest.fail(
-            "subprocess.run should not be called for unsafe commands"
-        ),
+        _unexpected_call,
     )
 
     store = InMemoryStore()
@@ -421,14 +394,12 @@ async def test_run_command_blocks_commands_that_fail_safety_check(
     monkeypatch.setattr(
         InMemoryStore,
         "search",
-        lambda *args, **kwargs: pytest.fail(
-            "async safety assessment must not call store.search"
-        ),
+        _unexpected_call,
     )
     monkeypatch.setattr(InMemoryStore, "asearch", tracked_asearch)
 
     result, recorder = await ainvoke_with_event_recorder(
-        run_command.coroutine,
+        _arun_command,
         "rm -rf important_files",
         runtime=make_runtime(
             tmp_path,
@@ -481,9 +452,6 @@ def test_no_sandbox_timeout_kills_command_process_group(monkeypatch, tmp_path):
 
         def wait(self):
             calls["waited"] = True
-
-        def kill(self):
-            pytest.fail("POSIX group kill should be used")
 
     def popen(*args, **kwargs):
         calls["popen"] = (args, kwargs)
@@ -604,7 +572,7 @@ async def test_run_command_replaces_undecodable_output(
     (tmp_path / "data.bin").write_bytes(b"ok\xba\xffend")
 
     result = await ainvoke_with_parent_run(
-        lambda config: run_command.coroutine(
+        lambda config: _arun_command(
             "cat data.bin",
             runtime=make_runtime(
                 tmp_path,
@@ -630,7 +598,7 @@ async def test_run_command_reports_subprocess_errors(
     monkeypatch.setattr("ursa.sandbox.base._run_process_group", raise_error)
 
     result = await ainvoke_with_parent_run(
-        lambda config: run_command.coroutine(
+        lambda config: _arun_command(
             "ls",
             runtime=make_runtime(
                 tmp_path,

@@ -2,11 +2,13 @@ import asyncio
 import os
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
 from ursa.tools.terminal import manager as registry
 from ursa.tools.terminal import term_manager as manager
+from ursa.tools.terminal.base import _limit
 
 
 @pytest.fixture(autouse=True)
@@ -22,12 +24,40 @@ def test_backend_selection_and_errors(monkeypatch):
     monkeypatch.setenv("URSA_TERM_BACKEND", "auto")
     monkeypatch.setitem(sys.modules, "ursa.tools.terminal.ghostty", None)
     assert not manager.supports_screen()
+    assert manager.backend_status() == "Process"
     monkeypatch.setenv("URSA_TERM_BACKEND", "ghostty")
+    assert "Unavailable" in manager.backend_status()
     with pytest.raises(RuntimeError, match="Ghostty"):
         manager.supports_screen()
     monkeypatch.setenv("URSA_TERM_BACKEND", "invalid")
     with pytest.raises(ValueError, match="URSA_TERM_BACKEND"):
         manager.supports_screen()
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "invalid"])
+def test_terminal_limits_reject_invalid_settings(monkeypatch, value):
+    monkeypatch.setenv("URSA_TERM_TIMEOUT", value)
+    with pytest.raises(ValueError, match="URSA_TERM_TIMEOUT"):
+        _limit("URSA_TERM_TIMEOUT", 10.0)
+
+
+def test_sync_calls_cannot_block_the_owner_loop():
+    async def nested_call():
+        manager.run_sync(manager.close_all())
+
+    with pytest.raises(RuntimeError, match="owner loop"):
+        manager.run_sync(nested_call())
+
+
+def test_exit_cleanup_is_lazy_and_reaps_running_sessions(tmp_path):
+    unused = registry.TermManager()
+    asyncio.run(unused.close_all())
+    unused._at_exit()
+    assert unused._loop is None
+    session = manager.run_sync(manager.create("python", cwd=tmp_path))
+    manager._at_exit()
+    assert session.completion.done()
+    assert not manager.ids()
 
 
 def test_sessions_survive_multiple_caller_event_loops(tmp_path):
@@ -55,7 +85,50 @@ async def test_registry_cap_close_and_unknown_id(tmp_path, monkeypatch):
     assert not manager.ids()
 
 
-async def test_cancelled_creation_reclaims_session(tmp_path, monkeypatch):
+async def test_collision_and_late_cleanup_cannot_replace_another_session(
+    tmp_path, monkeypatch
+):
+    ids = iter(["aaaaaaaa", "aaaaaaaa", "bbbbbbbb", "aaaaaaaa"])
+    monkeypatch.setattr(
+        registry, "secrets", SimpleNamespace(token_hex=lambda size: next(ids))
+    )
+    first = await manager.create("python", cwd=tmp_path)
+    second = await manager.create("python", cwd=tmp_path)
+    assert second.term_id != first.term_id
+    await manager.remove(first.term_id)
+    replacement = await manager.create("python", cwd=tmp_path)
+    assert replacement.term_id == first.term_id
+    manager.run_sync(manager._remove(first.term_id, expected=first))
+    assert manager.ids() == (second.term_id, replacement.term_id)
+
+
+async def test_shutdown_logs_failed_session_and_closes_others(
+    tmp_path, monkeypatch, caplog
+):
+    first = await manager.create("python -i", cwd=tmp_path)
+    second = await manager.create("python -i", cwd=tmp_path)
+
+    async def fail_close():
+        first.closed = True
+        raise OSError("close failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(first, "close", fail_close)
+        await manager.close_all()
+
+    assert first.term_id in caplog.text
+    assert manager.ids() == (first.term_id,)
+    with pytest.raises(KeyError):
+        await manager.read(first.term_id)
+    assert second.completion.done()
+    await manager.close_all()
+    assert not manager.ids()
+
+
+@pytest.mark.parametrize("startup_fails", [False, True])
+async def test_cancelled_creation_reclaims_session(
+    tmp_path, monkeypatch, startup_fails
+):
     entered = threading.Event()
     release = threading.Event()
     start = registry.ProcessTerm.start
@@ -64,6 +137,8 @@ async def test_cancelled_creation_reclaims_session(tmp_path, monkeypatch):
         entered.set()
         while not release.is_set():
             await asyncio.sleep(0.005)
+        if startup_fails:
+            raise OSError("launch failed")
         await start(self, command, cwd)
 
     monkeypatch.setattr(registry.ProcessTerm, "start", slow_start)
@@ -72,6 +147,7 @@ async def test_cancelled_creation_reclaims_session(tmp_path, monkeypatch):
     creation.cancel()
     with pytest.raises(asyncio.CancelledError):
         await creation
+    monkeypatch.setattr(registry.ProcessTerm, "start", start)
     release.set()
     # The lifecycle lock places this creation after the abandoned launch.
     second = await manager.create("python -i", cwd=tmp_path)
@@ -81,16 +157,9 @@ async def test_cancelled_creation_reclaims_session(tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
-@pytest.mark.parametrize("backend", ["process", "ghostty"])
-async def test_close_releases_process_group(backend, tmp_path, monkeypatch):
+async def test_close_releases_process_group(terminal_backend, tmp_path):
     import fcntl
 
-    monkeypatch.setenv("URSA_TERM_BACKEND", backend)
-    if backend == "ghostty":
-        try:
-            manager.supports_screen()
-        except RuntimeError:
-            pytest.skip("pyghostty unavailable")
     # A file lock observes the workload even in a private PID namespace.
     (tmp_path / "hold.py").write_text(
         "import fcntl, time\n"
@@ -110,16 +179,9 @@ async def test_close_releases_process_group(backend, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process groups")
-@pytest.mark.parametrize("backend", ["process", "ghostty"])
 async def test_completed_shell_cleans_its_background_group(
-    backend, tmp_path, monkeypatch
+    terminal_backend, tmp_path
 ):
-    monkeypatch.setenv("URSA_TERM_BACKEND", backend)
-    if backend == "ghostty":
-        try:
-            manager.supports_screen()
-        except RuntimeError:
-            pytest.skip("pyghostty unavailable")
     child = tmp_path / "orphan"
     cmd = "(trap '' HUP TERM; sleep .5; touch orphan) </dev/null >/dev/null 2>&1 & exit 7"
     session = await manager.create(cmd, cwd=tmp_path)

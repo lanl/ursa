@@ -35,10 +35,13 @@ from ursa.cli.tui.widgets import (
     AgentsScreen,
     HierarchyMessageCard,
     HotlistScreen,
+    InformationScreen,
     MessageCard,
     MessagesScreen,
+    ModelScreen,
     PromptArea,
     QueuedMessage,
+    TermsScreen,
     WelcomeBanner,
 )
 
@@ -527,6 +530,81 @@ async def test_controls_during_active_work(app, notifications, key):
     if key == "ctrl+q":
         assert await wait_for(pilot, lambda: app._exit)
         assert app._exit
+
+
+async def test_active_turn_allows_commands_but_blocks_model_changes(
+    app, notifications
+):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run_agent(_name, _prompt, callbacks=None):
+        started.set()
+        await release.wait()
+        return "Finished"
+
+    app.runtime.run_agent = run_agent
+
+    async with app.run_test(size=(100, 36)) as pilot:
+        await pilot.press("w", "a", "i", "t", "enter")
+        await started.wait()
+
+        commands = app._hotlist_candidates("/")
+        assert any(choice.startswith("status ") for choice in commands)
+        assert any(choice.startswith("terms ") for choice in commands)
+        assert any(choice.startswith("theme ") for choice in commands)
+        assert not any(choice.startswith("models ") for choice in commands)
+
+        await app._show_command("status")
+        await pilot.pause()
+        assert isinstance(app.screen, InformationScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+
+        await app._show_command("terms")
+        await pilot.pause()
+        assert isinstance(app.screen, TermsScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+
+        await app._show_command("models")
+        await pilot.pause()
+        assert not isinstance(app.screen, ModelScreen)
+        assert "cannot be changed" in notifications[-1][0]
+
+        release.set()
+        await app.workers.wait_for_complete()
+
+
+async def test_clear_conversation_is_refused_during_active_turn(
+    app, notifications
+):
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run_agent(_name, _prompt, callbacks=None):
+        started.set()
+        await release.wait()
+        return "Finished"
+
+    app.runtime.run_agent = run_agent
+
+    async with app.run_test(size=(100, 36)) as pilot:
+        await pilot.press("w", "a", "i", "t", "enter")
+        await started.wait()
+        turn = app.query_one(Turn)
+
+        await pilot.press("ctrl+l")
+        assert await wait_for(pilot, lambda: bool(notifications))
+        assert turn.is_mounted
+        assert "not allowed" in notifications[0][0]
+        assert "Ctrl+D" in notifications[0][0]
+
+        release.set()
+        await app.workers.wait_for_complete()
+        await pilot.press("ctrl+l")
+        assert await wait_for(pilot, lambda: not app.query(Turn))
+        assert app.query_one(WelcomeBanner).is_mounted
 
 
 @pytest.mark.parametrize(

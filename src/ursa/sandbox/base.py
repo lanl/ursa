@@ -25,7 +25,7 @@ export URSA_SBX=0
 
 
 def network_access_enabled() -> bool:
-    """Return false when either supported network policy variable disables it."""
+    """Return whether URSA's global network policy permits network access."""
     return os.getenv("URSA_NETWORK_ACCESS", "1") == "1"
 
 
@@ -89,6 +89,7 @@ class BaseSandbox(ABC):
         from ursa.sandbox.linux import LinuxBwrapSandbox
         from ursa.sandbox.mac import MacSandbox
 
+        validate_network_sandbox_configuration()
         workspace = Path(cwd)
         if (
             os.getenv("URSA_SBX", "1") != "1"
@@ -104,7 +105,8 @@ class BaseSandbox(ABC):
         sandbox = backend(
             cwd=workspace,
             timeout=timeout,
-            access_network=os.getenv("URSA_ACCESS_NETWORK", "1") == "1",
+            access_network=network_access_enabled()
+            and os.getenv("URSA_ACCESS_NETWORK", "1") == "1",
             extra_writable_paths=parse_extra_writable_paths(),
             tty=tty,
         )

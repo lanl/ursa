@@ -13,7 +13,7 @@ from functools import partialmethod
 from itertools import islice
 from math import ceil
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal, Protocol
 
 import yaml
 from pydantic import SecretStr, ValidationError
@@ -67,10 +67,6 @@ from ursa.util.inference_providers import (
     sort_provider_models,
     supported_model_providers,
 )
-
-if TYPE_CHECKING:
-    from ursa.tools.terminal.manager import TermManager
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -683,8 +679,6 @@ class ModelScreen(ModalScreen[ModelSelection | None]):
                 inference_provider=chat.inference_provider,
                 **direct_settings,
             )
-            if embedding.inference_provider is not None:
-                embedding = embedding.resolve_inference_provider(self.providers)
         self.embedding = embedding
         self.drafts: dict[str, ModelConfig] = {
             "chat": self.chat,
@@ -835,7 +829,9 @@ class ModelScreen(ModalScreen[ModelSelection | None]):
     ) -> None:
         await self._load_models("chat", self.chat, chat_generation)
         await self._load_models(
-            "embedding", self.embedding, embedding_generation
+            "embedding",
+            self.embedding if self.embedding_was_configured else self.chat,
+            embedding_generation,
         )
 
     def _request_model_load(
@@ -852,11 +848,15 @@ class ModelScreen(ModalScreen[ModelSelection | None]):
 
     def _model_discovery_config(
         self, prefix: str, inference_provider: str
-    ) -> ModelConfig:
+    ) -> ModelConfig | InferenceProviderConfig:
         """Build a model-shaped discovery config for a provider selection."""
         draft = self.drafts[prefix]
         if inference_provider not in self.providers:
             return draft
+        if not draft.model:
+            return self.providers[inference_provider].model_copy(
+                update={"model_provider": draft.model_provider}
+            )
         selected = draft.model_copy(
             update={"inference_provider": inference_provider}
         )
@@ -1400,6 +1400,12 @@ class InformationScreen(ModalScreen[None]):
     action_page_down = partialmethod(_scroll_action, "action_page_down")
 
 
+class _TerminalScreens(Protocol):
+    def ids(self) -> tuple[str, ...]: ...
+
+    async def styled_screen(self, term_id: str) -> str: ...
+
+
 class TermsScreen(ModalScreen[None]):
     """Live, read-only view of the selected terminal."""
 
@@ -1408,7 +1414,7 @@ class TermsScreen(ModalScreen[None]):
 
     def __init__(
         self,
-        manager: "TermManager",
+        manager: _TerminalScreens,
         initial_id: str | None = None,
         *,
         transcript: list[str] | None = None,
@@ -1420,7 +1426,6 @@ class TermsScreen(ModalScreen[None]):
         self._initial_id = initial_id or (
             self._TRANSCRIPT_ID if transcript is not None else None
         )
-        self._ids: tuple[str, ...] = ()
         self._displayed_id: str | None = None
 
     def compose(self) -> ComposeResult:
@@ -1457,7 +1462,7 @@ class TermsScreen(ModalScreen[None]):
             self.notify(f"Terminal {preferred} is closed.")
             self.dismiss()
             return None
-        if ids != self._ids:
+        if ids != tuple(option.id for option in picker.options):
             picker.clear_options().add_options(
                 Option(
                     "Turn commands" if id_ == self._TRANSCRIPT_ID else id_,
@@ -1469,7 +1474,6 @@ class TermsScreen(ModalScreen[None]):
                 picker.highlighted = (
                     ids.index(preferred) if preferred in ids else len(ids) - 1
                 )
-            self._ids = ids
         return picker.highlighted_option
 
     async def _refresh_screen(self) -> None:

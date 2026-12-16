@@ -1135,6 +1135,7 @@ class UrsaTextualApp(App[None]):
             return [
                 f"{name} — {description}"
                 for name, description in COMMAND_CHOICES.items()
+                if not (self._active_agent_runs and name == "models")
             ]
         workspace = Path(self.runtime.workspace)
         ignored = {".git", ".venv", ".ursa", "__pycache__", "node_modules"}
@@ -1162,6 +1163,14 @@ class UrsaTextualApp(App[None]):
             return
         if command == "terms":
             await self._open_terms()
+            return
+        if command == "models" and self._active_agent_runs:
+            self.notify(
+                "Models cannot be changed while a turn is active.",
+                title="Turn is still running",
+                severity="warning",
+            )
+            self.query_one(PromptArea).focus()
             return
 
         def focus_prompt(_result: Any) -> None:
@@ -1252,8 +1261,11 @@ class UrsaTextualApp(App[None]):
             return
         await self.push_screen(
             AgentsScreen(details, self.runtime),
-            callback=lambda _: self.query_one(PromptArea).focus(),
+            callback=self._focus_prompt,
         )
+
+    def _focus_prompt(self, _result: None) -> None:
+        self.query_one(PromptArea).focus()
 
     @on(TermCard.ViewRequested)
     async def open_card_terminal(self, event: TermCard.ViewRequested) -> None:
@@ -1268,7 +1280,7 @@ class UrsaTextualApp(App[None]):
             TermsScreen(
                 term_manager, initial_id=term_id, transcript=transcript
             ),
-            callback=lambda _: self.query_one(PromptArea).focus(),
+            callback=self._focus_prompt,
         )
 
     def _select_subagent(self, choice: str | None) -> None:

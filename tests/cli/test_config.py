@@ -188,6 +188,18 @@ def test_model_config_colon_model_name_handling(
     assert cfg.model_provider == (provider if has_provider else "openai")
 
 
+@pytest.mark.parametrize(
+    "cls", [config_mod.ChatModelConfig, config_mod.EmbModelConfig]
+)
+@pytest.mark.parametrize(
+    "name", ["", "   ", " gpt-5.4", "gpt-5.4 ", "openai: gpt-5.4"]
+)
+def test_model_resolution_rejects_invalid_names(cls, name):
+    draft = cls(model=name, model_provider="openai")
+    with pytest.raises(ValueError, match="Model name"):
+        draft.resolve_inference_provider({})
+
+
 def test_embedding_model_provider_error_lists_supported_providers():
     with pytest.raises(ValueError) as exc_info:
         config_mod.EmbModelConfig(model="unknown:model")

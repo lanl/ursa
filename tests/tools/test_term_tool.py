@@ -51,8 +51,10 @@ async def test_short_command_returns_output_and_releases_id(
 
     assert result == "done"
     query, assessed_runtime = assessment.await_args.args
-    assert "echo done" in query
-    assert str(runtime.context.workspace) in query
+    assert query == (
+        f"Working directory: {str(runtime.context.workspace)!r}\n"
+        "Command: 'echo done'"
+    )
     assert assessed_runtime is runtime
     manager.create.assert_awaited_once_with(
         "echo done", cwd=runtime.context.workspace
@@ -216,23 +218,12 @@ async def test_scroll_rejects_zero_wheel_steps(manager):
     manager.scroll.assert_not_awaited()
 
 
-@pytest.fixture(params=["process", "ghostty"])
-def backend(request, monkeypatch, terminal_sandbox):
-    backend = request.param
-    if backend == "ghostty":
-        monkeypatch.setenv("URSA_TERM_BACKEND", "auto")
-        if not term_tool.term_manager.supports_screen():
-            pytest.skip("requires the native Ghostty backend")
-    monkeypatch.setenv("URSA_TERM_BACKEND", backend)
-    return backend
-
-
 async def test_launch_passes_the_whole_shell_command_to_the_sandbox(
-    backend, tmp_path, monkeypatch, assessment, runtime
+    terminal_backend, tmp_path, monkeypatch, assessment, runtime
 ):
     def select(cwd, *, tty=None):
         assert cwd == tmp_path
-        assert bool(tty) == (backend == "ghostty")
+        assert bool(tty) == (terminal_backend == "ghostty")
         return SimpleNamespace(
             argv_prefix=[
                 sys.executable,
@@ -254,7 +245,7 @@ async def test_sandbox_failure_blocks_launch(manager, assessment, runtime):
 
 
 async def test_prompt_detaches_then_completes_via_tools(
-    backend, tmp_path, monkeypatch, assessment, runtime
+    terminal_backend, tmp_path, monkeypatch, assessment, runtime
 ):
     (tmp_path / "prompt.py").write_text(
         "answer = input('READY> ')\nprint('RESULT=' + answer)\n"
@@ -289,7 +280,7 @@ async def test_prompt_detaches_then_completes_via_tools(
 
 
 async def test_send_to_child_ignoring_stdin_reports_delivery_uncertainty(
-    backend,
+    terminal_backend,
     tmp_path,
     monkeypatch,
     assessment,
