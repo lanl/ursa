@@ -66,6 +66,16 @@ the allocated window may only become available after the first response.
 | **Ctrl+Q** or `/exit` | Exit gracefully, waiting for an active turn to finish. |
 | **Ctrl+D** | Exit immediately without cleanup; reserve this for a stuck turn. |
 
+### View managed terminals
+
+Select **Click to view** on a terminal card to open its session. Each turn
+groups calls by terminal and collects short commands in one transcript.
+
+`/terms` opens the newest session. Select an ID to switch terminals. Scroll up
+to pause following new output and return to the bottom to resume. Press **Esc**
+or **Q** to return to the conversation. See [terminal tools](../reference/terminal.md)
+for input, prompt waits, and history.
+
 ## 3. Chat with the assistant
 
 ```text

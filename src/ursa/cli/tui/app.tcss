@@ -45,9 +45,21 @@ ThemeScreen {
     min-height: 3;
 }
 
-InformationScreen {
+InformationScreen, TermsScreen {
     align: center middle;
     background: $background 50%;
+}
+
+#terminal-picker {
+    width: 17;
+    height: 1fr;
+    margin-right: 1;
+}
+
+#terminal-screen {
+    width: auto;
+    height: auto;
+    text-wrap: nowrap;
 }
 
 ModelScreen {
@@ -166,7 +178,7 @@ ModelScreen SelectCurrent {
     margin-left: 1;
 }
 
-#information {
+#information, #terminals {
     width: 90%;
     height: 85%;
     padding: 1 2;
@@ -174,7 +186,7 @@ ModelScreen SelectCurrent {
     background: $surface;
 }
 
-#information-title {
+#information-title, #terminals-title {
     height: 2;
     text-style: bold;
     color: $accent;
@@ -443,6 +455,22 @@ ModelScreen SelectCurrent {
     content-align: right middle;
     color: $text-muted;
     text-style: italic;
+}
+
+.term-card-title,
+.term-card-command,
+.term-card-error {
+    height: 1;
+    padding: 0 1;
+    text-overflow: ellipsis;
+}
+
+.term-card-title {
+    text-style: bold;
+}
+
+.term-card-error {
+    color: $error;
 }
 
 .tool-call-title {

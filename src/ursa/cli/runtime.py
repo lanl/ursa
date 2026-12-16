@@ -504,9 +504,6 @@ class HITL:
         This method owns rollback: if replacement fails, callers may assume
         the existing model configuration remains active.
         """
-        model_name = model_name.strip()
-        if not model_name:
-            raise ValueError("Model name cannot be empty")
         if (
             inference_provider is not None
             and inference_provider not in self.config.inference_providers
@@ -561,8 +558,6 @@ class HITL:
             ):
                 raise ValueError(f"Unknown inference provider '{provider}'")
 
-        if not chat_config.model.strip():
-            raise ValueError("Chat model cannot be empty")
         resolved_chat = chat_config.resolve_inference_provider(
             self.config.inference_providers
         )
@@ -642,7 +637,10 @@ class HITL:
         async with self._agent_transition():
             if self._closed:
                 return
+            from ursa.tools.terminal import term_manager
+
             await self._close_instantiated_agents()
+            await term_manager.close_all()
             self._closed = True
             await asyncio.to_thread(self._remove_ephemeral_agent)
 

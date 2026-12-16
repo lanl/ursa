@@ -88,84 +88,145 @@ def invoke_structured(
         Parsed value when ``include_raw`` is false, otherwise ``StructuredOutputResult``.
     """
 
-    if methods is None:
-        normalized_methods = _preferred_methods(
-            llm, (None, "function_calling"), schema
-        )
-    else:
-        normalized_methods = tuple(methods) or (None,)
-    repair_attempts = _repair_count(repair)
-    attempts: list[StructuredOutputAttempt] = []
-
-    result = _try_methods(
-        llm,
-        schema,
-        input,
-        config=config,
-        include_raw=include_raw,
-        methods=normalized_methods,
-        validator=validator,
-        context=context,
-        attempts=attempts,
-        repair_index=None,
-    )
-    if result is not None:
-        return result
-
-    last_error = (
-        attempts[-1].error if attempts else "unknown structured-output failure"
-    )
-    last_raw = attempts[-1].raw if attempts else None
-    for repair_index in range(1, repair_attempts + 1):
-        repair_input = _build_repair_input(
-            input,
-            schema,
-            context=context,
-            error=last_error,
-            raw=last_raw,
-            repair_index=repair_index,
-            repair_attempts=repair_attempts,
-        )
-        result = _try_methods(
-            llm,
-            schema,
-            repair_input,
-            config=config,
-            include_raw=include_raw,
-            methods=normalized_methods,
-            validator=validator,
-            context=context,
-            attempts=attempts,
-            repair_index=repair_index,
-        )
-        if result is not None:
-            return result
-        last_error = attempts[-1].error if attempts else last_error
-        last_raw = attempts[-1].raw if attempts else last_raw
-
-    if fallback is not _MISSING:
+    attempts = _OutputAttempts(schema, include_raw, validator, context)
+    config_kwargs = {"config": config} if config is not None else {}
+    for prompt, options, attempt in attempts.requests(
+        llm, input, methods, repair
+    ):
         try:
-            parsed = _validate_parsed(schema, fallback, validator=validator)
+            invoke = llm.with_structured_output(schema, **options).invoke
+            try:
+                output = invoke(prompt, **config_kwargs)
+            except TypeError as exc:
+                if not _unsupported_config(exc, config):
+                    raise
+                output = invoke(prompt)
+            return attempts.parse(output, attempt)
         except Exception as exc:
-            attempts.append(
-                StructuredOutputAttempt(
-                    method="fallback",
-                    repair_index=None,
-                    error=f"Fallback did not validate: {exc}",
-                    raw=fallback,
-                )
-            )
-        else:
-            fallback_result = StructuredOutputResult(
-                parsed=parsed,
-                raw=None,
-                parsing_error=None,
-                attempts=attempts,
-            )
-            return fallback_result if include_raw else parsed
+            attempts.record_failure(attempt, exc)
+    return attempts.exhausted(fallback)
 
-    message = _format_error_message(context, attempts)
-    raise StructuredOutputError(message, context=context, attempts=attempts)
+
+async def ainvoke_structured(
+    llm: Any,
+    schema: type[Any],
+    input: Any,
+    *,
+    config: Any | None = None,
+    include_raw: bool = False,
+    methods: Iterable[str | None] | None = None,
+    validator: Callable[[Any], Any] | None = None,
+    fallback: Any = _MISSING,
+    context: str = "structured output",
+    repair: bool | int = False,
+) -> Any | StructuredOutputResult:
+    """Asynchronously invoke and validate using the same defaults as the sync helper."""
+    attempts = _OutputAttempts(schema, include_raw, validator, context)
+    config_kwargs = {"config": config} if config is not None else {}
+    for prompt, options, attempt in attempts.requests(
+        llm, input, methods, repair
+    ):
+        try:
+            invoke = llm.with_structured_output(schema, **options).ainvoke
+            try:
+                output = await invoke(prompt, **config_kwargs)
+            except TypeError as exc:
+                if not _unsupported_config(exc, config):
+                    raise
+                output = await invoke(prompt)
+            return attempts.parse(output, attempt)
+        except Exception as exc:
+            attempts.record_failure(attempt, exc)
+    return attempts.exhausted(fallback)
+
+
+def _unsupported_config(exc: TypeError, config: Any) -> bool:
+    # Some older model adapters accept only the input argument.
+    return config is not None and "unexpected keyword argument 'config'" in str(
+        exc
+    )
+
+
+@dataclass
+class _OutputAttempts:
+    schema: type[Any]
+    include_raw: bool
+    validator: Callable[[Any], Any] | None
+    context: str
+    failures: list[StructuredOutputAttempt] = field(default_factory=list)
+
+    def requests(self, llm, original_input, methods, repair):
+        methods = (
+            _preferred_methods(llm, (None, "function_calling"), self.schema)
+            if methods is None
+            else tuple(methods) or (None,)
+        )
+        repair_count = _repair_count(repair)
+        prompt = original_input
+        for index in range(repair_count + 1):
+            if index:
+                last = self.failures[-1]
+                prompt = _build_repair_input(
+                    original_input,
+                    self.schema,
+                    context=self.context,
+                    error=last.error,
+                    raw=last.raw,
+                    repair_index=index,
+                    repair_attempts=repair_count,
+                )
+            for method in methods:
+                options = {"include_raw": True} if self.include_raw else {}
+                if method is not None:
+                    options["method"] = method
+                yield (
+                    prompt,
+                    options,
+                    StructuredOutputAttempt(
+                        method or "default", index or None, ""
+                    ),
+                )
+
+    def record_failure(self, attempt, exc):
+        attempt.error = f"{type(exc).__name__}: {exc}"
+        self.failures.append(attempt)
+
+    def parse(self, output, attempt):
+        attempt.raw, attempt.parsing_error = _diagnostics_from_output(output)
+        parsed, raw, parsing_error = _extract_output(output, self.include_raw)
+        parsed = _validate_parsed(self.schema, parsed, validator=self.validator)
+        if self.include_raw:
+            return StructuredOutputResult(
+                parsed, raw, parsing_error, self.failures
+            )
+        return parsed
+
+    def exhausted(self, fallback):
+        if fallback is not _MISSING:
+            try:
+                parsed = _validate_parsed(
+                    self.schema, fallback, validator=self.validator
+                )
+            except Exception as exc:
+                self.failures.append(
+                    StructuredOutputAttempt(
+                        "fallback",
+                        None,
+                        f"Fallback did not validate: {exc}",
+                        raw=fallback,
+                    )
+                )
+            else:
+                if self.include_raw:
+                    return StructuredOutputResult(
+                        parsed, attempts=self.failures
+                    )
+                return parsed
+        raise StructuredOutputError(
+            _format_error_message(self.context, self.failures),
+            context=self.context,
+            attempts=self.failures,
+        )
 
 
 def _preferred_methods(
@@ -244,69 +305,6 @@ def _is_small_schema(schema: Any) -> bool:
         elif isinstance(node, list):
             stack.extend(node)
     return fields <= _NATIVE_MAX_FIELDS
-
-
-def _try_methods(
-    llm: Any,
-    schema: type[Any],
-    input: Any,
-    *,
-    config: Any | None,
-    include_raw: bool,
-    methods: Sequence[str | None],
-    validator: Callable[[Any], Any] | None,
-    context: str,
-    attempts: list[StructuredOutputAttempt],
-    repair_index: int | None,
-) -> Any | StructuredOutputResult | None:
-    for method in methods:
-        method_name = method or "default"
-        output = _MISSING
-        try:
-            kwargs: dict[str, Any] = {}
-            if include_raw:
-                kwargs["include_raw"] = True
-            if method is not None:
-                kwargs["method"] = method
-            structured_llm = llm.with_structured_output(schema, **kwargs)
-            invoke_kwargs = {"config": config} if config is not None else {}
-            try:
-                output = structured_llm.invoke(input, **invoke_kwargs)
-            except TypeError as exc:
-                # Some lightweight model adapters expose a Runnable-like
-                # structured-output object but predate RunnableConfig support.
-                # Preserve config propagation for conforming implementations
-                # while retaining compatibility with those adapters.
-                if (
-                    not invoke_kwargs
-                    or "unexpected keyword argument 'config'" not in str(exc)
-                ):
-                    raise
-                output = structured_llm.invoke(input)
-            parsed, raw, parsing_error = _extract_output(output, include_raw)
-            parsed = _validate_parsed(schema, parsed, validator=validator)
-            result = StructuredOutputResult(
-                parsed=parsed,
-                raw=raw,
-                parsing_error=parsing_error,
-                attempts=attempts,
-            )
-            return result if include_raw else parsed
-        except Exception as exc:
-            raw = None
-            parsing_error = None
-            if output is not _MISSING:
-                raw, parsing_error = _diagnostics_from_output(output)
-            attempts.append(
-                StructuredOutputAttempt(
-                    method=method_name,
-                    repair_index=repair_index,
-                    error=f"{type(exc).__name__}: {exc}",
-                    raw=raw,
-                    parsing_error=parsing_error,
-                )
-            )
-    return None
 
 
 def _extract_output(output: Any, include_raw: bool) -> tuple[Any, Any, Any]:

@@ -556,6 +556,22 @@ async def test_closed_runtime_rejects_agent_loading_without_waiting(
         )
 
 
+async def test_runtime_shutdown_closes_detached_terminal(tmp_path, monkeypatch):
+    from ursa.tools.terminal import term_manager
+
+    _stub_hitl_dependencies(monkeypatch)
+    monkeypatch.setenv("URSA_TERM_BACKEND", "process")
+    hitl = HITL(UrsaConfig(workspace=tmp_path))
+    session = await term_manager.create('python -c "input()"', cwd=tmp_path)
+    try:
+        assert session.term_id in term_manager.ids()
+        await hitl.aclose()
+        assert session.term_id not in term_manager.ids()
+        assert session.completion.done()
+    finally:
+        await term_manager.close_all()
+
+
 async def test_reconfigure_models_resets_agents_and_uses_selected_providers(
     tmp_path, monkeypatch
 ):
@@ -892,6 +908,22 @@ async def test_hitl_first_use_reports_provider_validation_failure(
     ):
         await hitl.get_agent("chat")
     await hitl.aclose()
+
+
+async def test_reconfigure_rejects_padded_name_before_provider_lookup(
+    tmp_path, monkeypatch
+):
+    hitl = HITL(UrsaConfig(workspace=tmp_path))
+    original = hitl.config.llm_model
+    validate = MagicMock()
+    monkeypatch.setattr("ursa.cli.runtime.validate_model_provider", validate)
+    try:
+        with pytest.raises(ValueError, match="Model name"):
+            await hitl.reconfigure_model(" openai:gpt-5.4 ", "openai")
+        validate.assert_not_called()
+        assert hitl.config.llm_model is original
+    finally:
+        await hitl.aclose()
 
 
 async def test_reconfigure_models_reports_validation_failure_without_change(

@@ -5855,6 +5855,20 @@ wheels = [
 ]
 
 [[package]]
+name = "pyghostty"
+version = "0.1.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "cffi" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b9/93/9001ec0fc6b2708064c6c6ab8c840ff82619c6b16d45665e26c1c2eea9c0/pyghostty-0.1.4-py3-none-macosx_13_0_arm64.whl", hash = "sha256:36ab741c3906ca4d09e5f5bde0cf31aaf27fd1a3126a42b34786421cdd606ef8", size = 745867, upload-time = "2026-10-28T08:03:35.198Z" },
+    { url = "https://files.pythonhosted.org/packages/53/ee/5e3b514e3d7f2d12905ed7fac30142f7848ca2498872b30f79ca4e91278f/pyghostty-0.1.4-py3-none-macosx_13_0_x86_64.whl", hash = "sha256:7b00aa8ead35fba7b4335c9cc33bd81066cccbeef6e5c694768cb5bcbef11161", size = 771436, upload-time = "2026-10-28T08:03:37.037Z" },
+    { url = "https://files.pythonhosted.org/packages/d4/7f/d724d1c5dadc5ce8e029c22a42028bf1161b418e2dcb9e66460b23f32d37/pyghostty-0.1.4-py3-none-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:ea4d6366bbfb00dc445ac40c684b7a5154897dc9219ef949a490a9565eae2eba", size = 2805321, upload-time = "2026-10-28T08:03:38.681Z" },
+    { url = "https://files.pythonhosted.org/packages/4b/5b/4f23dd7d7c53950067c57514b083f0e70ed413a098b7964ad121439e88be/pyghostty-0.1.4-py3-none-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:ea203580d8424a79bbad75e159494591ef3d7d3dfa43675a80f72271b72329d0", size = 2962925, upload-time = "2026-10-28T08:03:40.368Z" },
+]
+
+[[package]]
 name = "pygments"
 version = "2.19.2"
 source = { registry = "https://pypi.org/simple" }
@@ -8178,6 +8192,7 @@ dependencies = [
     { name = "packaging" },
     { name = "pillow" },
     { name = "pydantic" },
+    { name = "pyghostty", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' or platform_machine == 'x86_64' and (sys_platform == 'darwin' or sys_platform == 'linux') or platform_machine == 'aarch64' and sys_platform == 'linux'" },
     { name = "pymupdf" },
     { name = "pymupdf4llm" },
     { name = "pyyaml" },
@@ -8284,6 +8299,7 @@ requires-dist = [
     { name = "pillow", specifier = ">=11.3.0,<12.0" },
     { name = "pillow", marker = "extra == 'image'", specifier = ">=11.3.0,<12.0.0" },
     { name = "pydantic", specifier = ">=2.12.0,<3.0" },
+    { name = "pyghostty", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' or platform_machine == 'x86_64' and (sys_platform == 'darwin' or sys_platform == 'linux') or platform_machine == 'aarch64' and sys_platform == 'linux'", specifier = ">=0.1.4,<0.2" },
     { name = "pymupdf", specifier = ">=1.28.0,<2.0" },
     { name = "pymupdf4llm", specifier = ">=0.3.4,<1.0" },
     { name = "python-docx", marker = "extra == 'office-readers'", specifier = ">=1.2" },
