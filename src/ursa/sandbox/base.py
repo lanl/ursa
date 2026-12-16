@@ -6,7 +6,6 @@
 
 
 import os
-import platform
 import signal
 import subprocess
 from abc import ABC, abstractmethod
