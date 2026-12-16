@@ -41,7 +41,7 @@ class WindowsSandbox(BaseSandbox):
         self.cwd = cwd.resolve()
         self.extra_writable_paths = extra_writable_paths
         self.access_network = access_network
-        self.tmpdir = tmpdir
+        self.tmpdir = (tmpdir or Path(tempfile.gettempdir())).resolve()
         self.timeout = timeout
 
     def make_sbx_config(
@@ -51,7 +51,7 @@ class WindowsSandbox(BaseSandbox):
         extra_writable_paths: list[Path] | None = None,
         timeout: int = 600_000,
     ):
-        writable_paths = [self.cwd]
+        writable_paths = [str(self.cwd.resolve()), str(self.tmpdir.resolve())]
         if extra_writable_paths:
             writable_paths.extend(
                 str(p.resolve()) for p in extra_writable_paths if p.exists()
@@ -65,8 +65,9 @@ class WindowsSandbox(BaseSandbox):
                 "timeout": timeout,
             },
             "filesystem": {
+                # TODO: Make the readonlyPaths configurable.
                 "readonlyPaths": ["C:\\"],
-                "readwritePaths": [self.workspace],
+                "readwritePaths": writable_paths,
             },
             "ui": {"disable": False},
         }
@@ -79,6 +80,9 @@ class WindowsSandbox(BaseSandbox):
 
     def execute(self, cmd: str):
         """Run system command in powershell.
+
+        Do not try to use bash syntax; again, you are using powershell
+        do run system commands.
 
         You can safely ignore and HIDE the following error:
 
