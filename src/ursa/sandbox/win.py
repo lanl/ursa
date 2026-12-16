@@ -2,6 +2,7 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Literal
 
 from ursa.sandbox.base import BaseSandbox, SandboxError, _disable_sbx_suggestion
 from ursa_dev import _wxc_exec_path, install_wxc_exec
@@ -26,7 +27,10 @@ class WindowsSandbox(BaseSandbox):
 
     @property
     def cmd_template(self) -> str:
-        return "powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -Command {cmd}"
+        if self.shell == "powershell":
+            return "powershell.exe -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -Command {cmd}"
+        else:  # cmd
+            return 'cmd.exe /d /s /c "{cmd}"'
 
     @property
     def sbx_path(self) -> str:
@@ -51,8 +55,10 @@ class WindowsSandbox(BaseSandbox):
         access_network: bool = True,
         tmpdir: Path | None = None,
         timeout: int = 600_000,
+        shell: Literal["cmd", "powershell"] = "cmd",
     ):
         self.cwd = cwd.resolve()
+        self.shell = shell
         self.extra_writable_paths = extra_writable_paths
         self.access_network = access_network
         self.tmpdir = (tmpdir or Path(tempfile.gettempdir())).resolve()
@@ -93,16 +99,6 @@ class WindowsSandbox(BaseSandbox):
         return config
 
     def execute(self, cmd: str):
-        """Run system command in powershell.
-
-        Do not try to use bash syntax; again, you are using powershell
-        do run system commands.
-
-        You can safely ignore and HIDE the following error:
-
-        Attempting to perform the InitializeDefaultDrives operation on the \
-        'FileSystem' provider failed.
-        """
         with tempfile.NamedTemporaryFile(
             mode="w+", suffix=".json", encoding="utf-8"
         ) as file:
