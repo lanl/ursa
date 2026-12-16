@@ -105,7 +105,7 @@ async def routing(request, runtime_factory, chat_model, tmp_path, monkeypatch):
         if managed:
             runtime._stopping_subtrees.add((identities["root"], path))
         else:
-            members[path]._hierarchy_stopping = True
+            members[path]._stopping_agent_path = path
 
     yield SimpleNamespace(
         managed=managed,

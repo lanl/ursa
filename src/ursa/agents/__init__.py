@@ -9,7 +9,7 @@ _lazy_attrs: dict[str, tuple[str, str]] = {
     "BaseAgent": (".base", "BaseAgent"),
     "BaseChatModel": (".base", "BaseChatModel"),
     "AgentMessage": ("ursa.messaging", "AgentMessage"),
-    "AsyncMessageMixin": ("ursa.messaging", "AsyncMessageMixin"),
+    "MailboxMixin": ("ursa.messaging.mixin", "MailboxMixin"),
     "SubagentLimitError": ("ursa.messaging", "SubagentLimitError"),
     "ChatAgent": (".chat_agent", "ChatAgent"),
     "DSIAgent": (".dsi_agent", "DSIAgent"),

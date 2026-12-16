@@ -5,9 +5,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
-import re
-from contextlib import asynccontextmanager
-from contextvars import Context, copy_context
+from contextvars import copy_context
+from dataclasses import dataclass
 from threading import RLock
 from types import MappingProxyType
 from typing import (
@@ -20,44 +19,59 @@ from typing import (
     Sequence,
 )
 
-from ursa.util.async_utils import maybe_await
-
-from .coordination import (
+from ursa.agents.base import _INVOKE_DEPTH, BaseAgent, InputLike
+from ursa.messaging.coordination import (
     MessageWait,
     check_capacity,
     resolve_message_routes,
+    validate_subagent_name,
     wait_dependency,
+    wait_for_completion,
     wake_waiters,
 )
-from .messages import (
+from ursa.messaging.messages import (
     AgentMessage,
-    InputLike,
-    _QueuedAgentMessage,
     agent_message_wait_result,
     attach_agent_message_instructions,
 )
+from ursa.security import enforce_model_group_policy
+from ursa.util.async_utils import maybe_await
 
 if TYPE_CHECKING:
     from langchain.chat_models import BaseChatModel
     from langchain.embeddings import Embeddings
 
-    from ursa.agents.base import BaseAgent
+    from ursa.runtime.agent_runtime import _ProcessRuntimeBridge
+
 
 logger = logging.getLogger(__name__)
 
 
-class AsyncMessageMixin:
-    """Actor-style async messaging and dynamic agent hierarchy support.
+_OnStart = Callable[[AgentMessage], Awaitable[None] | None]
+_OnEnd = Callable[[AgentMessage, bool], Awaitable[None] | None]
+
+
+@dataclass(slots=True)
+class _QueuedAgentMessage:
+    message: AgentMessage
+    response: asyncio.Future[Any] | None
+    on_start: _OnStart | None
+    on_end: _OnEnd | None
+
+
+class MailboxMixin:
+    """Add an inbox and a local hierarchy to a BaseAgent. Place this mixin first.
 
     Each agent processes one inbox message at a time. Separate agents can run
     concurrently, so parents and siblings can exchange messages without sharing
     mutable invocation state.
     """
 
-    _SUBAGENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+    _process_runtime: _ProcessRuntimeBridge | None = None
 
     def __init__(
         self,
+        llm: BaseChatModel,
         *args: Any,
         subagent_llm: BaseChatModel | None = None,
         subagent_embedding: Embeddings | None = None,
@@ -65,6 +79,11 @@ class AsyncMessageMixin:
         subagent_max_depth: int | None = 3,
         **kwargs: Any,
     ) -> None:
+        """Configure local child defaults and limits for the whole hierarchy.
+
+        Children inherit the unbound model and RAG embedding unless overridden.
+        A zero limit disables spawning and None removes that limit.
+        """
         for name, value in (
             ("subagent_max_agents", subagent_max_agents),
             ("subagent_max_depth", subagent_max_depth),
@@ -75,17 +94,26 @@ class AsyncMessageMixin:
                 or value < 0
             ):
                 raise ValueError(f"{name} must be a non-negative integer")
-        self._subagent_llm = subagent_llm
-        self._subagent_embedding = subagent_embedding
+        super().__init__(llm, *args, **kwargs)
+        # Each child binds its own headers and tools during construction.
+        if subagent_llm is not None and subagent_llm is not llm:
+            enforce_model_group_policy(subagent_llm, self.group)
+        self._subagent_llm = llm if subagent_llm is None else subagent_llm
+        self._subagent_embedding = (
+            self.rag_tool_embedding
+            if subagent_embedding is None
+            else subagent_embedding
+        )
         self._subagent_max_agents = subagent_max_agents
         self._subagent_max_depth = subagent_max_depth
-        self._parent_agent: BaseAgent | None = None
-        self._subagents: dict[str, BaseAgent] = {}
+
+        self._parent_agent: MailboxMixin | None = None
+        self._subagents: dict[str, MailboxMixin] = {}
         self._subagent_stop_tasks: set[asyncio.Task[None]] = set()
         self._subagent_hierarchy_lock = RLock()
         self._hierarchy_name: str | None = None
-        self._hierarchy_stopping = False
         self._stopping_agent_path: str | None = None
+
         self._message_inbox: (
             asyncio.Queue[_QueuedAgentMessage | None] | None
         ) = None
@@ -96,45 +124,37 @@ class AsyncMessageMixin:
         # Tools such as ``wait_for`` can await another member's work without
         # blocking this actor's inbox.  A newly accepted message wakes those
         # tools so the model can handle the message promptly.
-        self._message_waiters: set[MessageWait[BaseAgent]] = set()
+        self._message_waiters: set[MessageWait[MailboxMixin]] = set()
+
         self._async_invocation_lock: asyncio.Lock | None = None
         self._async_invocation_loop: asyncio.AbstractEventLoop | None = None
         self._async_invocation_owner: asyncio.Task[Any] | None = None
-        super().__init__(*args, **kwargs)
 
     @property
-    def parent_agent(self) -> BaseAgent | None:
+    def parent_agent(self) -> MailboxMixin | None:
         """Return this agent's parent, if it has one."""
         return self._parent_agent
 
     @property
-    def subagents(self) -> Mapping[str, BaseAgent]:
+    def subagents(self) -> Mapping[str, MailboxMixin]:
         """Return a read-only view of this agent's immediate children."""
         return MappingProxyType(self._subagents)
 
     @property
     def hierarchy_name(self) -> str:
-        # Hierarchy paths have one stable, user-facing root regardless of the
-        # configured top-level agent implementation (for example, ``chat``).
-        if self._parent_agent is None:
-            return "root"
-        if self._hierarchy_name:
-            return self._hierarchy_name
-        from ursa.agents.base import _to_snake
-
-        return _to_snake(self.__class__.__name__)
+        return self._hierarchy_name or "root"
 
     @property
     def agent_path(self) -> str:
         """Return this agent's slash-delimited path from the root."""
-        if runtime_path := getattr(self, "_runtime_agent_path", None):
-            return str(runtime_path)
+        if self._process_runtime is not None:
+            return self._process_runtime.agent_path
         names = [agent.hierarchy_name for agent in self._ancestors()]
         return "/".join(reversed(names))
 
-    def _ancestors(self) -> Iterator[BaseAgent]:
+    def _ancestors(self) -> Iterator[MailboxMixin]:
         """Walk from this agent to its root, rejecting hierarchy cycles."""
-        current: BaseAgent | None = self  # type: ignore[assignment]
+        current: MailboxMixin | None = self
         seen: set[int] = set()
         while current is not None:
             if id(current) in seen:
@@ -144,7 +164,7 @@ class AsyncMessageMixin:
             current = current.parent_agent
 
     @property
-    def root_agent(self) -> BaseAgent:
+    def root_agent(self) -> MailboxMixin:
         return next(
             agent for agent in self._ancestors() if agent.parent_agent is None
         )
@@ -157,26 +177,19 @@ class AsyncMessageMixin:
         metadata: Mapping[str, Any] | None = None,
         config: Mapping[str, Any] | None = None,
         system_message: str | None = None,
-        on_start: Callable[[AgentMessage], Awaitable[None] | None]
-        | None = None,
-        on_end: Callable[[AgentMessage, bool], Awaitable[None] | None]
-        | None = None,
+        on_start: _OnStart | None = None,
+        on_end: _OnEnd | None = None,
     ) -> AgentMessage:
         """Queue a one-way message to this agent."""
-        message = AgentMessage(
-            content=content,
-            sender=sender,
-            recipient=self.agent_path,
-            metadata=metadata or {},
-            config=config or {},
-            system_message=system_message,
-        )
-        await self._enqueue_agent_message(
-            message,
+        return await self._enqueue_agent_message(
+            content,
+            sender,
+            metadata,
+            config,
+            system_message,
             on_start=on_start,
             on_end=on_end,
         )
-        return message
 
     async def request(
         self,
@@ -186,21 +199,16 @@ class AsyncMessageMixin:
         metadata: Mapping[str, Any] | None = None,
         config: Mapping[str, Any] | None = None,
         system_message: str | None = None,
-        on_start: Callable[[AgentMessage], Awaitable[None] | None]
-        | None = None,
+        on_start: _OnStart | None = None,
     ) -> Any:
         """Queue a message and wait for the agent's result."""
-        message = AgentMessage(
-            content=content,
-            sender=sender,
-            recipient=self.agent_path,
-            metadata=metadata or {},
-            config=config or {},
-            system_message=system_message,
-        )
         response = asyncio.get_running_loop().create_future()
         await self._enqueue_agent_message(
-            message,
+            content,
+            sender,
+            metadata,
+            config,
+            system_message,
             response=response,
             on_start=on_start,
         )
@@ -208,7 +216,7 @@ class AsyncMessageMixin:
 
     async def send_message(
         self,
-        target: str | BaseAgent,
+        target: str | MailboxMixin,
         content: InputLike,
         *,
         metadata: Mapping[str, Any] | None = None,
@@ -225,13 +233,12 @@ class AsyncMessageMixin:
 
     async def ask_agent(
         self,
-        target: str | BaseAgent,
+        target: str | MailboxMixin,
         content: InputLike,
         *,
         metadata: Mapping[str, Any] | None = None,
         config: Mapping[str, Any] | None = None,
-        on_start: Callable[[AgentMessage], Awaitable[None] | None]
-        | None = None,
+        on_start: _OnStart | None = None,
     ) -> Any:
         """Send a message to another agent and wait for its result."""
         recipient = self.resolve_agent(target)
@@ -242,10 +249,6 @@ class AsyncMessageMixin:
             config=config,
             on_start=on_start,
         )
-
-    def _message_context(self) -> Context:
-        """Copy caller context for a new inbox; subclasses may reset run state."""
-        return copy_context()
 
     def start_message_loop(self) -> asyncio.Task[None]:
         """Start this agent's inbox worker in the current event loop."""
@@ -271,16 +274,14 @@ class AsyncMessageMixin:
                 )
             self._message_inbox = asyncio.Queue()
             self._message_event_loop = loop
-        elif self._message_inbox is None:
-            self._message_inbox = asyncio.Queue()
+
+        # Keep UI bindings, but start child telemetry independently of the parent.
+        context = copy_context()
+        context.run(_INVOKE_DEPTH.set, 0)
         task = loop.create_task(
             self._run_message_loop(),
             name=f"ursa-message-loop:{self.agent_path}",
-            # A child inbox may be started from inside its parent's invocation.
-            # It is an independent actor, so it must not inherit that parent's
-            # invocation depth. Preserve unrelated context such as Textual's
-            # active-app binding, which UI callbacks need while rendering.
-            context=self._message_context(),
+            context=context,
         )
         self._message_loop_task = task
         return task
@@ -300,7 +301,7 @@ class AsyncMessageMixin:
         if descendants and self._subagents:
             await asyncio.gather(
                 *(
-                    child.stop_message_loop(descendants=True, cancel=cancel)
+                    child.stop_message_loop(cancel=cancel)
                     for child in tuple(self._subagents.values())
                 )
             )
@@ -354,55 +355,72 @@ class AsyncMessageMixin:
 
     async def _enqueue_agent_message(
         self,
-        message: AgentMessage,
+        content: InputLike,
+        sender: str,
+        metadata: Mapping[str, Any] | None,
+        config: Mapping[str, Any] | None,
+        system_message: str | None,
         *,
         response: asyncio.Future[Any] | None = None,
-        on_start: Callable[[AgentMessage], Awaitable[None] | None]
-        | None = None,
-        on_end: Callable[[AgentMessage, bool], Awaitable[None] | None]
-        | None = None,
-    ) -> None:
+        on_start: _OnStart | None = None,
+        on_end: _OnEnd | None = None,
+    ) -> AgentMessage:
         self._ensure_hierarchy_accepting_messages()
-        if response is None and self._wake_message_waiters(message):
-            return
-        self._wake_message_waiters()
-        self.start_message_loop()
-        if self._message_inbox is None:  # pragma: no cover
-            raise RuntimeError("Agent inbox failed to initialize")
-        await self._message_inbox.put(
-            _QueuedAgentMessage(
-                message=message,
-                response=response,
-                on_start=on_start,
-                on_end=on_end,
-            )
+        message = AgentMessage(
+            content=content,
+            sender=sender,
+            recipient=self.agent_path,
+            metadata=metadata or {},
+            config=config or {},
+            system_message=system_message,
         )
+        # A wait can consume a one-way delivery. Requests must still run the
+        # handler so their callers receive a result.
+        delivery = None
+        if response is None and self._message_waiters:
+            delivery = agent_message_wait_result(
+                sender, message.recipient, str(content)
+            )
+        if not wake_waiters(self._message_waiters, delivery):
+            self.start_message_loop()
+            assert self._message_inbox is not None
+            await self._message_inbox.put(
+                _QueuedAgentMessage(message, response, on_start, on_end)
+            )
+        return message
 
-    def _begin_message_wait(
-        self, targets: Sequence[BaseAgent] = ()
-    ) -> MessageWait[BaseAgent]:
-        """Register an interruptible wait for this agent's next message."""
-        waiter = MessageWait(targets=tuple(targets))
+    async def _wait_for_agents(
+        self,
+        recipients: Sequence[MailboxMixin],
+        timeout: float,
+        wait_all: bool,
+    ) -> str:
+        """Wait for local work, allowing a delivery to interrupt the wait."""
+
+        def completed() -> list[tuple[str, str | None]]:
+            ready: list[tuple[str, str | None]] = []
+            for recipient in recipients:
+                if not recipient.is_working:
+                    ready.append((recipient.agent_path, None))
+                elif relation := recipient._wait_dependency_relation(self):
+                    # Waiting on this agent would close a dependency cycle.
+                    ready.append((recipient.agent_path, relation))
+            return ready
+
+        waiter = MessageWait(targets=tuple(recipients))
         self._message_waiters.add(waiter)
-        return waiter
-
-    def _end_message_wait(self, waiter: MessageWait[BaseAgent]) -> None:
-        """Remove a wait previously created by :meth:`_begin_message_wait`."""
-        self._message_waiters.discard(waiter)
-
-    def _wake_message_waiters(
-        self, message: AgentMessage | None = None
-    ) -> bool:
-        delivery = (
-            agent_message_wait_result(
-                message.sender, message.recipient, str(message.content)
+        try:
+            return await wait_for_completion(
+                waiter,
+                [recipient.agent_path for recipient in recipients],
+                completed,
+                timeout,
+                wait_all,
             )
-            if message is not None
-            else None
-        )
-        return wake_waiters(self._message_waiters, delivery)
+        finally:
+            self._message_waiters.discard(waiter)
 
-    def _wait_dependency_relation(self, target: BaseAgent) -> str | None:
+    def _wait_dependency_relation(self, target: MailboxMixin) -> str | None:
         return wait_dependency(
             self,
             target,
@@ -429,46 +447,46 @@ class AsyncMessageMixin:
 
     async def _run_message_loop(self) -> None:
         inbox = self._message_inbox
-        if inbox is None:  # pragma: no cover
-            return
-        try:
-            while True:
-                item = await inbox.get()
+        assert inbox is not None
+        while True:
+            item = await inbox.get()
+            try:
                 if item is None:
-                    inbox.task_done()
-                    break
+                    return
                 self._current_agent_message = item.message
-                await self._notify_message_callback(item, "start")
-                handler = asyncio.create_task(
-                    self.ahandle_message(item.message)
+                await self._handle_queued_message(item)
+            finally:
+                self._current_agent_message = None
+                inbox.task_done()
+
+    async def _handle_queued_message(self, item: _QueuedAgentMessage) -> None:
+        response = item.response
+        succeeded = False
+        try:
+            await self._notify_message_callback(item, "start")
+            result = await asyncio.create_task(
+                self.ahandle_message(item.message)
+            )
+        except asyncio.CancelledError:
+            if response is not None:
+                response.cancel()
+            if asyncio.current_task().cancelling():
+                raise
+        except Exception as exc:
+            if response is not None and not response.done():
+                response.set_exception(exc)
+            else:
+                logger.exception(
+                    "Agent %s failed handling message %s",
+                    self.agent_path,
+                    item.message.message_id,
                 )
-                succeeded = False
-                try:
-                    result = await handler
-                except asyncio.CancelledError:
-                    if item.response is not None and not item.response.done():
-                        item.response.cancel()
-                    if asyncio.current_task().cancelling():
-                        raise
-                except Exception as exc:
-                    if item.response is not None and not item.response.done():
-                        item.response.set_exception(exc)
-                    else:
-                        logger.exception(
-                            "Agent %s failed handling message %s",
-                            self.agent_path,
-                            item.message.message_id,
-                        )
-                else:
-                    succeeded = True
-                    if item.response is not None and not item.response.done():
-                        item.response.set_result(result)
-                finally:
-                    await self._notify_message_callback(item, "end", succeeded)
-                    self._current_agent_message = None
-                    inbox.task_done()
+        else:
+            succeeded = True
+            if response is not None and not response.done():
+                response.set_result(result)
         finally:
-            self._current_agent_message = None
+            await self._notify_message_callback(item, "end", succeeded)
 
     def _cancel_queued_responses(self) -> None:
         inbox = self._message_inbox
@@ -476,58 +494,9 @@ class AsyncMessageMixin:
             return
         while not inbox.empty():
             item = inbox.get_nowait()
-            if item is not None:
-                if item.response is not None and not item.response.done():
-                    item.response.cancel()
+            if item is not None and item.response is not None:
+                item.response.cancel()
             inbox.task_done()
-
-    def _subagent_factory_kwargs(
-        self, agent_kwargs: Mapping[str, Any]
-    ) -> dict[str, Any]:
-        kwargs = dict(agent_kwargs)
-        root = self.root_agent
-        child_llm = kwargs.setdefault("llm", self._subagent_llm)
-        kwargs.setdefault("workspace", self.workspace)
-        kwargs.setdefault("group", self.group)
-        child_embedding = kwargs.setdefault(
-            "rag_tool_embedding", self._subagent_embedding
-        )
-        kwargs.setdefault("subagent_llm", child_llm)
-        kwargs.setdefault("subagent_embedding", child_embedding)
-        kwargs.setdefault("subagent_max_agents", root._subagent_max_agents)
-        kwargs.setdefault("subagent_max_depth", root._subagent_max_depth)
-        return kwargs
-
-    def _validate_subagent_capacity(
-        self, agent: BaseAgent | None = None
-    ) -> None:
-        root = self.root_agent
-        additions = list(agent.walk_agents()) if agent is not None else []
-        subtree_depth = max(
-            (
-                member.agent_path.count("/") - agent.agent_path.count("/")
-                for member in additions
-            ),
-            default=0,
-        )
-        check_capacity(
-            sum(1 for _ in root.walk_agents()) - 1 + max(1, len(additions)),
-            self.agent_path.count("/") + 1 + subtree_depth,
-            root._subagent_max_agents,
-            root._subagent_max_depth,
-        )
-
-    @classmethod
-    def _validate_subagent_name(cls, name: str) -> None:
-        if (
-            not isinstance(name, str)
-            or name in {".", "..", "self", "parent", "root"}
-            or cls._SUBAGENT_NAME.fullmatch(name) is None
-        ):
-            raise ValueError(
-                "Subagent names must start with an alphanumeric character and "
-                "contain only letters, digits, '.', '-', or '_'"
-            )
 
     def _get_async_invocation_lock(self) -> asyncio.Lock:
         loop = asyncio.get_running_loop()
@@ -542,17 +511,16 @@ class AsyncMessageMixin:
             self._async_invocation_loop = loop
         return lock
 
-    @asynccontextmanager
-    async def _async_invocation(self):
+    async def _ainvoke_engine(self, invoke_method, *args: Any, **kwargs: Any):
         """Serialize calls per agent, allowing reentry by the owning task."""
         current = asyncio.current_task()
+        invoke = super()._ainvoke_engine
         if self._async_invocation_owner is current:
-            yield
-            return
+            return await invoke(invoke_method, *args, **kwargs)
         async with self._get_async_invocation_lock():
             self._async_invocation_owner = current
             try:
-                yield
+                return await invoke(invoke_method, *args, **kwargs)
             finally:
                 self._async_invocation_owner = None
 
@@ -589,25 +557,72 @@ class AsyncMessageMixin:
     def pending_messages(self) -> int:
         return self._message_inbox.qsize() if self._message_inbox else 0
 
-    def walk_agents(self) -> Iterator[BaseAgent]:
+    def walk_agents(self) -> Iterator[MailboxMixin]:
         """Yield this agent and all descendants in depth-first order."""
-        yield self  # type: ignore[misc]
+        yield self
         for child in tuple(self._subagents.values()):
             yield from child.walk_agents()
 
     def _ensure_hierarchy_accepting_messages(self) -> None:
-        if self._hierarchy_stopping:
-            path = self._stopping_agent_path or self.agent_path
+        if path := self._stopping_agent_path:
             raise RuntimeError(f"Agent {path!r} is stopping")
 
-    def attach_subagent(self, name: str, agent: BaseAgent) -> BaseAgent:
-        """Attach an existing agent as an immediate child."""
-        from ursa.agents.base import BaseAgent
-
+    def _make_subagent(
+        self,
+        agent: MailboxMixin
+        | Callable[..., MailboxMixin | Awaitable[MailboxMixin]]
+        | None,
+        kwargs: dict[str, Any],
+    ) -> MailboxMixin | Awaitable[MailboxMixin]:
         self._ensure_hierarchy_accepting_messages()
-        self._validate_subagent_name(name)
-        if not isinstance(agent, BaseAgent):
-            raise TypeError("subagent must be a BaseAgent instance")
+        if isinstance(agent, MailboxMixin):
+            if kwargs:
+                raise TypeError("agent_kwargs cannot accompany an instance")
+            return agent
+        # BaseAgent instances are callable, but are never factories.
+        if isinstance(agent, BaseAgent) or (
+            isinstance(agent, type)
+            and issubclass(agent, BaseAgent)
+            and not issubclass(agent, MailboxMixin)
+        ):
+            raise TypeError("subagent must implement MailboxMixin")
+        self._validate_subagent_capacity()
+        factory = type(self) if agent is None else agent
+        root = self.root_agent
+        kwargs.setdefault("llm", self._subagent_llm)
+        kwargs.setdefault("workspace", self.workspace)
+        kwargs.setdefault("group", self.group)
+        kwargs.setdefault("rag_tool_embedding", self._subagent_embedding)
+        kwargs.setdefault("subagent_max_agents", root._subagent_max_agents)
+        kwargs.setdefault("subagent_max_depth", root._subagent_max_depth)
+        return factory(**kwargs)
+
+    def _validate_subagent_capacity(
+        self, agent: MailboxMixin | None = None
+    ) -> None:
+        root = self.root_agent
+        count = sum(1 for _ in root.walk_agents()) - 1  # Exclude the root.
+        added, subtree_depth = 1, 0
+        if agent is not None and agent._subagents:
+            subtree = list(agent.walk_agents())
+            added = len(subtree)
+            subtree_depth = max(
+                member.agent_path.count("/") for member in subtree
+            )
+        check_capacity(
+            count + added,
+            self.agent_path.count("/") + 1 + subtree_depth,
+            root._subagent_max_agents,
+            root._subagent_max_depth,
+        )
+
+    def attach_subagent(self, name: str, agent: MailboxMixin) -> MailboxMixin:
+        """Attach an existing agent as an immediate child."""
+        self._ensure_hierarchy_accepting_messages()
+        validate_subagent_name(name)
+        if not isinstance(agent, MailboxMixin):
+            raise TypeError("subagent must implement MailboxMixin")
+        agent._ensure_hierarchy_accepting_messages()
         with self.root_agent._subagent_hierarchy_lock:
             if name in self._subagents:
                 raise ValueError(f"Subagent name already exists: {name!r}")
@@ -620,7 +635,7 @@ class AsyncMessageMixin:
             if any(ancestor is agent for ancestor in self._ancestors()):
                 raise ValueError("Attaching this agent would create a cycle")
             self._validate_subagent_capacity(agent)
-            agent._parent_agent = self  # type: ignore[assignment]
+            agent._parent_agent = self
             agent._hierarchy_name = name
             self._subagents[name] = agent
         return agent
@@ -628,100 +643,73 @@ class AsyncMessageMixin:
     def spawn_subagent(
         self,
         name: str,
-        agent: BaseAgent | Callable[..., BaseAgent] | None = None,
+        agent: MailboxMixin | Callable[..., MailboxMixin] | None = None,
         /,
         **agent_kwargs: Any,
-    ) -> BaseAgent:
+    ) -> MailboxMixin:
         """Construct and attach a child, inheriting common configuration."""
-        from ursa.agents.base import BaseAgent
-
-        self._ensure_hierarchy_accepting_messages()
-        if isinstance(agent, BaseAgent):
-            if agent_kwargs:
-                raise TypeError("agent_kwargs cannot accompany an instance")
-            return self.attach_subagent(name, agent)
-        self._validate_subagent_capacity()
-        factory = agent or self.__class__
-        child = factory(**self._subagent_factory_kwargs(agent_kwargs))
+        child = self._make_subagent(agent, agent_kwargs)
         if inspect.isawaitable(child):
+            if inspect.iscoroutine(child):
+                child.close()
             raise TypeError(
                 "Async factories require `await aspawn_subagent(...)`"
             )
-        if not isinstance(child, BaseAgent):
-            raise TypeError("subagent factory must return a BaseAgent")
         return self.attach_subagent(name, child)
 
     async def aspawn_subagent(
         self,
         name: str,
-        agent: BaseAgent
-        | Callable[..., BaseAgent | Awaitable[BaseAgent]]
+        agent: MailboxMixin
+        | Callable[..., MailboxMixin | Awaitable[MailboxMixin]]
         | None = None,
         /,
         **agent_kwargs: Any,
-    ) -> BaseAgent:
+    ) -> MailboxMixin:
         """Async-factory variant of :meth:`spawn_subagent`."""
-        from ursa.agents.base import BaseAgent
-
-        self._ensure_hierarchy_accepting_messages()
-        if isinstance(agent, BaseAgent):
-            if agent_kwargs:
-                raise TypeError("agent_kwargs cannot accompany an instance")
-            return self.attach_subagent(name, agent)
-        self._validate_subagent_capacity()
-        factory = agent or self.__class__
-        child = factory(**self._subagent_factory_kwargs(agent_kwargs))
-        child = await maybe_await(child)
-        if not isinstance(child, BaseAgent):
-            raise TypeError("subagent factory must return a BaseAgent")
+        child = await maybe_await(self._make_subagent(agent, agent_kwargs))
         return self.attach_subagent(name, child)
 
-    def detach_subagent(self, name: str) -> BaseAgent:
-        """Detach and return an idle immediate child."""
+    def _child(self, name: str) -> MailboxMixin:
+        try:
+            return self._subagents[name]
+        except KeyError:
+            raise KeyError(f"Unknown immediate subagent: {name!r}") from None
+
+    def _detach_child(self, name: str, *, stopping: bool) -> MailboxMixin:
         with self.root_agent._subagent_hierarchy_lock:
-            try:
-                child = self._subagents[name]
-            except KeyError:
-                raise KeyError(
-                    f"Unknown immediate subagent: {name!r}"
-                ) from None
-            if child.message_loop_running:
+            child = self._child(name)
+            if stopping:
+                # Save paths before unlinking, so stale references report the
+                # original path and cannot start work during shutdown.
+                for member in child.walk_agents():
+                    member._stopping_agent_path = member.agent_path
+            elif child.message_loop_running:
                 raise RuntimeError(
                     "Cannot detach a running child; use despawn_subagent"
                 )
             del self._subagents[name]
             child._parent_agent = None
             child._hierarchy_name = None
-        return child
+            return child
+
+    def detach_subagent(self, name: str) -> MailboxMixin:
+        """Detach and return an idle immediate child."""
+        return self._detach_child(name, stopping=False)
 
     async def despawn_subagent(
         self, name: str, *, cancel: bool = False
-    ) -> BaseAgent:
-        try:
-            child = self._subagents[name]
-        except KeyError:
-            raise KeyError(f"Unknown immediate subagent: {name!r}") from None
-        await child.stop_message_loop(descendants=True, cancel=cancel)
+    ) -> MailboxMixin:
+        """Stop a child's inbox and its descendants before detaching it."""
+        await self._child(name).stop_message_loop(cancel=cancel)
         return self.detach_subagent(name)
 
-    def stop_subagent(self, name: str) -> BaseAgent:
+    def stop_subagent(self, name: str) -> MailboxMixin:
         """Detach a child immediately and stop its subtree in the background."""
-        with self.root_agent._subagent_hierarchy_lock:
-            try:
-                child = self._subagents.pop(name)
-            except KeyError:
-                raise KeyError(
-                    f"Unknown immediate subagent: {name!r}"
-                ) from None
-            child_path = child.agent_path
-            for member in child.walk_agents():
-                member._hierarchy_stopping = True
-                member._stopping_agent_path = member.agent_path
-            child._parent_agent = None
-            child._hierarchy_name = None
+        child = self._detach_child(name, stopping=True)
         task = asyncio.create_task(
-            child.stop_message_loop(descendants=True, cancel=True),
-            name=f"ursa-stop-subagent:{child_path}",
+            child.stop_message_loop(cancel=True),
+            name=f"ursa-stop-subagent:{child._stopping_agent_path}",
         )
         self._subagent_stop_tasks.add(task)
 
@@ -737,34 +725,22 @@ class AsyncMessageMixin:
         task.add_done_callback(stopped)
         return child
 
-    def resolve_agent(self, target: str | BaseAgent) -> BaseAgent:
+    def resolve_agent(self, target: str | MailboxMixin) -> MailboxMixin:
         """Resolve an object, relative path, or root-qualified path."""
-        from ursa.agents.base import BaseAgent
-
-        if isinstance(target, BaseAgent):
+        if isinstance(target, MailboxMixin):
             return target
         if not isinstance(target, str) or not target.strip():
-            raise TypeError("target must be a BaseAgent or non-empty path")
+            raise TypeError("target must be a MailboxMixin or non-empty path")
         raw = target.strip()
-        aliases = {
-            ".": self,
-            "self": self,
-            "root": self.root_agent,
-            "parent": self.parent_agent,
-        }
-        if raw in aliases:
-            resolved = aliases[raw]
-            if resolved is None:
-                raise KeyError("The root agent has no parent")
-            return resolved  # type: ignore[return-value]
-
+        if raw == "parent" and self.parent_agent is None:
+            raise KeyError("The root agent has no parent")
         root = self.root_agent
         absolute = raw.startswith("/")
         parts = [part for part in raw.strip("/").split("/") if part]
-        if parts and parts[0] == root.hierarchy_name:
+        if parts and parts[0] == "root":
             absolute = True
             parts.pop(0)
-        current: BaseAgent = root if absolute else self  # type: ignore[assignment]
+        current: MailboxMixin = root if absolute else self
         if (
             not absolute
             and len(parts) == 1
@@ -791,7 +767,7 @@ class AsyncMessageMixin:
 
     def resolve_message_targets(
         self, target: str | Sequence[str]
-    ) -> list[BaseAgent]:
+    ) -> list[MailboxMixin]:
         """Resolve message routes, expanding hierarchy group selectors.
 
         ``@everyone`` addresses every other member of this hierarchy.
@@ -808,7 +784,7 @@ class AsyncMessageMixin:
                 "target must be a non-empty agent path or list of paths"
             )
 
-        def resolve(path: str) -> tuple[BaseAgent, str]:
+        def resolve(path: str) -> tuple[MailboxMixin, str]:
             recipient = self.resolve_agent(path)
             return recipient, recipient.agent_path
 

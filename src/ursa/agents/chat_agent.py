@@ -7,25 +7,9 @@ from langgraph.graph.message import add_messages
 from langgraph.runtime import Runtime
 
 from ursa.agents.base import AgentContext, AgentWithTools, BaseAgent
+from ursa.messaging.mixin import MailboxMixin
 from ursa.prompt_library.chatter_prompts import get_chatter_system_prompt
-from ursa.tools import (
-    download_file_tool,
-    edit_code,
-    edit_experience,
-    list_experiences,
-    read_experience,
-    read_file,
-    run_command,
-    write_code,
-    write_experience,
-)
-from ursa.tools.agent_tools import build_agent_tools
-from ursa.tools.read_image_tool import read_image_tool
-from ursa.tools.search_tools import (
-    run_arxiv_search,
-    run_osti_search,
-    run_web_search,
-)
+from ursa.tools.agent_tools import build_agent_tools, build_workspace_tools
 
 
 class ChatState(TypedDict):
@@ -79,10 +63,8 @@ def should_continue(state: ChatState) -> Literal["finish", "continue"]:
     return "continue" if last_message.tool_calls else "finish"
 
 
-class ChatAgent(AgentWithTools, BasicChatAgent):
-    """Chat Agent"""
-
-    state_type = ChatState
+class ChatAgent(MailboxMixin, AgentWithTools, BasicChatAgent):
+    """Tool-enabled chat with a mailbox and subagent coordination."""
 
     def __init__(
         self,
@@ -90,26 +72,11 @@ class ChatAgent(AgentWithTools, BasicChatAgent):
         use_web: bool = False,
         **kwargs,
     ):
-        default_tools = [
-            *build_agent_tools(self),
-            run_command,
-            write_code,
-            edit_code,
-            read_file,
-            download_file_tool,
-            read_image_tool,
-            list_experiences,
-            write_experience,
-            read_experience,
-            edit_experience,
-        ]
-        if use_web:
-            default_tools.extend([
-                run_web_search,
-                run_osti_search,
-                run_arxiv_search,
-            ])
-        super().__init__(llm=llm, tools=default_tools, **kwargs)
+        super().__init__(
+            llm=llm,
+            tools=[*build_agent_tools(self), *build_workspace_tools(use_web)],
+            **kwargs,
+        )
 
     def _build_graph(self):
         # Bind tools to llm and context summarizer

@@ -688,7 +688,7 @@ async def test_invocation_scope_preserves_inputs_controls_and_error_cleanup(
     assert agent.telemetry.begin_run.call_count == 3
     assert agent.telemetry.render.call_count == 3
     assert _INVOKE_DEPTH.get() == 0
-    assert agent._async_invocation_owner is None
+    assert not hasattr(agent, "_async_invocation_owner")
     agent.close()
 
 

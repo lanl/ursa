@@ -25,7 +25,7 @@ import re
 import sqlite3
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
-from contextvars import Context, ContextVar
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import cached_property
@@ -74,16 +74,6 @@ from langgraph.store.sqlite import SqliteStore
 from langgraph.store.sqlite.aio import AsyncSqliteStore
 from langgraph.types import Overwrite
 
-from ursa.messaging import (
-    AgentMessage as AgentMessage,
-)
-from ursa.messaging import (
-    AsyncMessageMixin,
-    InputLike,
-)
-from ursa.messaging import (
-    SubagentLimitError as SubagentLimitError,
-)
 from ursa.observability.timing import (
     Telemetry,  # for timing / telemetry / metrics
 )
@@ -109,6 +99,7 @@ from ursa.util.model_context import (
 
 logger = logging.getLogger(__name__)
 
+InputLike = str | Mapping[str, Any]
 TState = TypeVar("TState", bound=Mapping[str, Any])
 
 _INVOKE_DEPTH: ContextVar[int] = ContextVar("ursa_invoke_depth", default=0)
@@ -221,7 +212,7 @@ class UnregisteredAgentStateWarning(UserWarning):
     """A BaseAgent subclass declares a typed state it never registers."""
 
 
-class BaseAgent(AsyncMessageMixin, Generic[TState], ABC):
+class BaseAgent(Generic[TState], ABC):
     """Abstract base class for all agent implementations in the Ursa framework.
 
     BaseAgent provides a standardized foundation for building LLM-powered agents with
@@ -294,10 +285,6 @@ class BaseAgent(AsyncMessageMixin, Generic[TState], ABC):
         rag_tool_group: str | None = None,
         rag_tool_embedding: Embeddings | None = None,
         rag_tool_return_k: int = 10,
-        subagent_llm: BaseChatModel | None = None,
-        subagent_embedding: Embeddings | None = None,
-        subagent_max_agents: int | None = 32,
-        subagent_max_depth: int | None = 3,
     ):
         """Initializes the base agent with a language model and optional configurations.
 
@@ -311,33 +298,11 @@ class BaseAgent(AsyncMessageMixin, Generic[TState], ABC):
             autosave_metrics: Whether to automatically save metrics to disk.
             thread_id: Unique identifier for this agent instance. Generated if not
                        provided.
-            subagent_llm: Optional model override inherited by all subagents.
-            subagent_embedding: Optional embedding override for subagent RAG.
-            subagent_max_agents: Maximum children in the whole hierarchy. Zero
-                disables subagents and None removes the count limit.
-            subagent_max_depth: Maximum depth below the root. Zero disables
-                subagents and None removes the depth limit.
         """
         headers = {
             "User-Agent": f"ursa/{URSA_VERSION}",
             "x-ursa-user-agent": f"ursa/{URSA_VERSION}",
         }
-        root_llm = llm
-        llm = llm.bind(extra_headers=headers)
-        if subagent_llm is None or subagent_llm is root_llm:
-            subagent_llm = llm
-        else:
-            subagent_llm = subagent_llm.bind(extra_headers=headers)
-        super().__init__(
-            subagent_llm=subagent_llm,
-            subagent_embedding=(
-                subagent_embedding
-                if subagent_embedding is not None
-                else rag_tool_embedding
-            ),
-            subagent_max_agents=subagent_max_agents,
-            subagent_max_depth=subagent_max_depth,
-        )
         if otel_metrics is not None:
             import warnings
 
@@ -348,7 +313,7 @@ class BaseAgent(AsyncMessageMixin, Generic[TState], ABC):
                 DeprecationWarning,
                 stacklevel=2,
             )
-        self.llm: BaseChatModel = llm
+        self.llm: BaseChatModel = llm.bind(extra_headers=headers)
         self.workspace = Path(workspace or ".")
         self.agent_name = agent_name
         self.group = validate_group_name(group)
@@ -362,7 +327,6 @@ class BaseAgent(AsyncMessageMixin, Generic[TState], ABC):
         self.rag_tool_embedding = rag_tool_embedding
         self.rag_tool_return_k = rag_tool_return_k
         enforce_model_group_policy(self.llm, self.group)
-        enforce_model_group_policy(self._subagent_llm, self.group)
         if (
             not group_root_dir(self.group).exists()
             and self.group != DEFAULT_GROUP_NAME
@@ -373,20 +337,18 @@ class BaseAgent(AsyncMessageMixin, Generic[TState], ABC):
                     f"Please use `ursa create-group {self.group} <group_config_file>` to create"
                 )
             )
-        set_checkpointer = True if checkpointer else False
-        set_name = True if agent_name else False
         self.checkpointer = checkpointer
-        self._checkpointer_was_provided = set_checkpointer
+        self._checkpointer_was_provided = checkpointer is not None
         self._async_checkpointer: BaseCheckpointSaver | None = None
         self._async_storage: BaseStore | None = None
         self._async_compiled_graph: CompiledStateGraph | None = None
         self._checkpoint_retention_enabled = False
-        if set_checkpointer and set_name:
+        if self._checkpointer_was_provided and agent_name:
             logger.warning(
                 "Both checkpointer and den persistence are set. "
                 "Using checkpointer; only use one in the future."
             )
-        if agent_name is not None and not set_checkpointer:
+        if agent_name is not None and not self._checkpointer_was_provided:
             den_name = Path(self.group) / "agents" / agent_name
             self.den = group_agents_dir(self.group) / agent_name
             if not self.den.exists():
@@ -615,19 +577,13 @@ class BaseAgent(AsyncMessageMixin, Generic[TState], ABC):
         ):
             return invoke_method(inputs, **config, **controls)
 
-    def _message_context(self) -> Context:
-        context = super()._message_context()
-        context.run(_INVOKE_DEPTH.set, 0)
-        return context
-
     async def _ainvoke_engine(self, invoke_method, *args: Any, **kwargs: Any):
-        async with self._async_invocation():
-            with self._invocation_context(*args, **kwargs) as (
-                inputs,
-                config,
-                controls,
-            ):
-                return await invoke_method(inputs, **config, **controls)
+        with self._invocation_context(*args, **kwargs) as (
+            inputs,
+            config,
+            controls,
+        ):
+            return await invoke_method(inputs, **config, **controls)
 
     # NOTE: The `invoke` method uses the PEP 570 `/,*` notation to explicitly state which
     # arguments can and cannot be passed as positional or keyword arguments.
@@ -1449,7 +1405,9 @@ class BaseAgent(AsyncMessageMixin, Generic[TState], ABC):
 
         def __init__(self, *args, **kwargs):
             orig_init(self, *args, **kwargs)
-            self.__post_init__()
+            # Only the outermost constructor has finished initializing the agent.
+            if type(self) is cls:
+                self.__post_init__()
 
         cls.__init__ = __init__
 
@@ -1715,9 +1673,6 @@ class AgentWithTools:
                 merged = dict(self._tools)
                 merged.update({tool.name: tool for tool in rag_tools})
                 self._apply_tools(merged, rebuild_graph=False)
-
-    def __post_init__(self):
-        super().__post_init__()
 
     def hook_storage_setup(self, store: BaseStore) -> None:
         if store is None:

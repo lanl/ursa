@@ -1,9 +1,13 @@
 # Async messages and subagents
 
-Every `BaseAgent` has a serialized asynchronous inbox and can own a hierarchy of
-concurrently running subagents. `ursa.messaging.AsyncMessageMixin` manages inbox
-and hierarchy lifecycles, validates limits, and serializes async invocations
-while allowing reentrant calls. Shared rules live in `ursa.messaging.coordination`.
+`ChatAgent` and `ExecutionAgent` use `ursa.messaging.mixin.MailboxMixin` to
+receive messages and manage local subagents. Each agent handles one message at
+a time. Separate agents can work concurrently. The Elo judge inherits mailbox support
+from `ChatAgent`. Git and GitGo inherit it from `ExecutionAgent`.
+
+For a custom agent, put `MailboxMixin` before `BaseAgent` in the base class list.
+Every member of a local hierarchy needs the mixin. The managed runtime can also
+delegate to other configured agent types, such as a planner.
 
 The host can place agents in dedicated processes, local threads, or a shared
 local/MPI/Slurm worker pool; see [Runtime workers](runtime.md).
@@ -27,17 +31,24 @@ as described below.
 
 ## Dynamic hierarchies
 
-Construct children on demand or attach existing agents:
+Construct children on demand or attach existing agents.
 
 ```python
-researcher = lead.spawn_subagent("researcher", ResearchAgent)
-reviewer = lead.attach_subagent("reviewer", reviewer_agent)
-specialist = researcher.spawn_subagent("specialist", SpecialistAgent)
+from ursa.agents import ChatAgent, ExecutionAgent
+
+lead = ChatAgent(llm=llm)
+researcher = lead.spawn_subagent("researcher")
+reviewer = lead.attach_subagent("reviewer", ChatAgent(llm=llm))
+specialist = researcher.spawn_subagent("specialist", ExecutionAgent)
 ```
 
 Constructed children inherit the parent's model, workspace, and group unless
 explicitly overridden. Use `await lead.aspawn_subagent(...)` for async factories.
-The top-level `subagents` configuration defaults to 32 subagents and three levels.
+For local agents, pass `subagent_max_agents`, `subagent_max_depth`, `subagent_llm`,
+or `subagent_embedding` to the constructor to override the defaults.
+
+For managed agents, the top-level `subagents` configuration defaults to 32
+subagents and three levels.
 Either `max_agents: 0` or `max_depth: 0` disables creation; `null` removes that
 limit. Optional `llm_model` and `embedding_model` settings apply to all descendants;
 `null` inherits the root model. Reaching a limit produces a recoverable

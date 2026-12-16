@@ -9,6 +9,7 @@ from langchain.tools import ToolException
 from tests.agents.test_async_messages import MailboxAgent, hierarchy_tool
 from tests.runtime.fixtures import runtime_request, set_hierarchy
 from ursa.messaging import AgentMessage
+from ursa.messaging.coordination import wake_waiters
 
 
 @pytest.fixture(params=["local", "managed"])
@@ -62,7 +63,7 @@ async def team(request, runtime_factory, chat_model, tmp_path):
         if managed:
             await runtime_request(runtime, "root", "wake_waiters")
         else:
-            root._wake_message_waiters()
+            wake_waiters(root._message_waiters)
 
     async def send():
         if managed:
