@@ -51,8 +51,10 @@ async def test_short_command_returns_output_and_releases_id(
 
     assert result == "done"
     query, assessed_runtime = assessment.await_args.args
-    assert "echo done" in query
-    assert str(runtime.context.workspace) in query
+    assert query == (
+        f"Working directory: {str(runtime.context.workspace)!r}\n"
+        "Command: 'echo done'"
+    )
     assert assessed_runtime is runtime
     manager.create.assert_awaited_once_with(
         "echo done", cwd=runtime.context.workspace
