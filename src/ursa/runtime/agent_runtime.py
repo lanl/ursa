@@ -18,7 +18,7 @@ from fastmcp import FastMCP
 from langchain_core.messages import HumanMessage
 
 from ursa import agents
-from ursa.agents.base import AgentWithTools, BaseAgent
+from ursa.agents.base import AgentWithTools
 from ursa.cli.config import (
     ChatModelConfig,
     EmbModelConfig,
@@ -29,6 +29,7 @@ from ursa.messaging.coordination import (
     MessageWait,
     check_capacity,
     resolve_message_routes,
+    validate_subagent_name,
     wait_dependency,
     wait_for_completion,
     wait_targets,
@@ -39,6 +40,7 @@ from ursa.messaging.messages import (
     agent_message_wait_result,
     attach_agent_message_instructions,
 )
+from ursa.messaging.mixin import MailboxMixin
 from ursa.security import enforce_model_group_policy
 from ursa.util.async_utils import cancel_tasks, maybe_await
 from ursa.util.has_optional_dep_group import has_optional_dep_group
@@ -233,6 +235,8 @@ class _UrsaProcessAgent(_ProcessRuntimeBridge):
     ) -> None:
         super().__init__(context, agent_path)
         self.agent = agent
+        if isinstance(agent, MailboxMixin):
+            agent._process_runtime = self
         self.tool_sources = dict(tool_sources or {})
         self.state: Any = None
         self._inbox: asyncio.Queue[_RuntimePrompt] = asyncio.Queue()
@@ -248,9 +252,8 @@ class _UrsaProcessAgent(_ProcessRuntimeBridge):
         # A wait_for call is deliberately hosted outside this process, so an
         # incoming message can always wake it even while its model invocation
         # is paused in the tool call.
-        runtime = getattr(self.agent, "_process_runtime", None)
-        if runtime is not None:
-            await runtime.wake_waiters()
+        if isinstance(self.agent, MailboxMixin):
+            await self.wake_waiters()
         payload = message.payload
         if not isinstance(payload, Mapping):
             return await self._submit(str(payload))
@@ -591,10 +594,6 @@ async def _ursa_agent_factory(
     agent_kwargs: dict[str, Any] = dict(
         resolved.agent_config.get(agent_name) or {}
     )
-    agent_kwargs.setdefault(
-        "subagent_max_agents", resolved.subagents.max_agents
-    )
-    agent_kwargs.setdefault("subagent_max_depth", resolved.subagents.max_depth)
     if agent_name in {"chat", "execute", "deep_review", "dsi"}:
         agent_kwargs = {
             "rag_tools": resolved.rag_tools,
@@ -611,8 +610,6 @@ async def _ursa_agent_factory(
             thread_id=resolved.thread_id or "ursa",
             **agent_kwargs,
         )
-        agent._runtime_agent_path = agent_path
-        agent._process_runtime = _ProcessRuntimeBridge(context, agent_path)
     except TypeError as exc:
         raise TypeError(
             f"Failed to instantiate {agent_class.__name__} with config "
@@ -1628,7 +1625,7 @@ class AgentRuntime:
         name: str,
         agent_type: Any = None,
     ) -> str:
-        BaseAgent._validate_subagent_name(name)
+        validate_subagent_name(name)
         async with self._hierarchy_lock:
             if self._closed:
                 raise RuntimeError("Subagent runtime is closed")

@@ -1,4 +1,4 @@
-"""Instance-bound tools for managing an agent hierarchy."""
+"""Workspace tools and instance-bound tools for managing an agent hierarchy."""
 
 from __future__ import annotations
 
@@ -12,16 +12,51 @@ from langchain_core.tools import tool
 
 from ursa.messaging.coordination import (
     SubagentLimitError,
-    wait_for_completion,
     wait_targets,
     wait_timeout,
+)
+from ursa.tools import (
+    download_file_tool,
+    edit_code,
+    edit_experience,
+    list_experiences,
+    read_experience,
+    read_file,
+    run_command,
+    write_code,
+    write_experience,
+)
+from ursa.tools.read_image_tool import read_image_tool
+from ursa.tools.search_tools import (
+    run_arxiv_search,
+    run_osti_search,
+    run_web_search,
 )
 from ursa.util.async_utils import maybe_await
 
 if TYPE_CHECKING:
-    from ursa.agents.base import BaseAgent
+    from ursa.messaging.mixin import MailboxMixin
 
 logger = logging.getLogger(__name__)
+
+
+def build_workspace_tools(use_web: bool) -> list[BaseTool]:
+    """Build a fresh tool list for chat, execution, and their specialized variants."""
+    tools: list[BaseTool] = [
+        run_command,
+        write_code,
+        edit_code,
+        read_file,
+        download_file_tool,
+        read_image_tool,
+        list_experiences,
+        write_experience,
+        read_experience,
+        edit_experience,
+    ]
+    if use_web:
+        tools.extend([run_web_search, run_osti_search, run_arxiv_search])
+    return tools
 
 
 def _runtime_tool_error(
@@ -29,8 +64,9 @@ def _runtime_tool_error(
 ) -> ToolException:
     """Wrap recoverable routing/policy failures; re-raise other runtime errors."""
     message = str(error)
+    normalized = message.casefold()
     recoverable = isinstance(error, (KeyError, TypeError)) or any(
-        phrase in message.casefold()
+        phrase in normalized
         for phrase in (
             "unknown agent path",
             "unknown message target group",
@@ -50,12 +86,12 @@ def _runtime_tool_error(
     )
     if not recoverable and spawning:
         recoverable = any(
-            term in str(error).casefold()
+            term in normalized
             for term in ("subagent", "agent_type", "did not become ready")
         )
     if not recoverable:
         raise error
-    return ToolException(str(error) if spawning else message)
+    return ToolException(message)
 
 
 async def _notify_callbacks(
@@ -82,10 +118,10 @@ async def _notify_callbacks(
             logger.exception("Agent hierarchy callback %s failed", method_name)
 
 
-def build_agent_tools(agent: BaseAgent) -> list[BaseTool]:
+def build_agent_tools(agent: MailboxMixin) -> list[BaseTool]:
     """Build hierarchy tools bound to ``agent`` as their caller."""
 
-    async def post_local_agent(recipient: BaseAgent, message: str) -> str:
+    async def post_local_agent(recipient: MailboxMixin, message: str) -> str:
         current = agent.current_message
         config = dict(current.config) if current is not None else None
 
@@ -123,15 +159,12 @@ def build_agent_tools(agent: BaseAgent) -> list[BaseTool]:
         )
         return f"Message queued for {recipient.agent_path}."
 
-    def resolve_local_recipient(target: str) -> BaseAgent:
+    def resolve_local_recipient(target: str) -> MailboxMixin:
         """Validate one local target before scheduling any work for it."""
         try:
             recipient = agent.resolve_agent(target)
-        except (KeyError, TypeError) as exc:
-            raise ToolException(str(exc)) from exc
-        try:
             recipient._ensure_hierarchy_accepting_messages()
-        except RuntimeError as exc:
+        except (KeyError, TypeError, RuntimeError) as exc:
             raise ToolException(str(exc)) from exc
         return recipient
 
@@ -156,7 +189,7 @@ def build_agent_tools(agent: BaseAgent) -> list[BaseTool]:
         its initial task when coordination is needed.
         """
         try:
-            runtime = getattr(agent, "_process_runtime", None)
+            runtime = agent._process_runtime
             if runtime is not None:
                 path, result = await runtime.spawn_subagent(
                     name, message, agent_type
@@ -208,7 +241,7 @@ def build_agent_tools(agent: BaseAgent) -> list[BaseTool]:
         if not all(isinstance(item, str) and item.strip() for item in routes):
             raise ToolException("each target must be a non-empty agent path")
 
-        runtime = getattr(agent, "_process_runtime", None)
+        runtime = agent._process_runtime
         if runtime is not None:
             try:
                 if isinstance(target, str):
@@ -280,7 +313,7 @@ def build_agent_tools(agent: BaseAgent) -> list[BaseTool]:
         except ValueError as exc:
             raise ToolException(str(exc)) from exc
 
-        runtime = getattr(agent, "_process_runtime", None)
+        runtime = agent._process_runtime
         if runtime is not None:
             try:
                 return _stringify_result(
@@ -296,19 +329,7 @@ def build_agent_tools(agent: BaseAgent) -> list[BaseTool]:
         recipients = [resolve_local_recipient(item) for item in targets]
         if any(recipient is agent for recipient in recipients):
             raise ToolException("An agent cannot wait for itself")
-        target_paths = [recipient.agent_path for recipient in recipients]
-
-        waiter = agent._begin_message_wait(recipients)
-        try:
-            return await wait_for_completion(
-                waiter,
-                target_paths,
-                lambda: _completed_local_wait_targets(recipients, agent),
-                timeout,
-                wait_all,
-            )
-        finally:
-            agent._end_message_wait(waiter)
+        return await agent._wait_for_agents(recipients, timeout, wait_all)
 
     @tool
     async def stop_agent(target: str) -> str:
@@ -318,17 +339,14 @@ def build_agent_tools(agent: BaseAgent) -> list[BaseTool]:
         child, grandchild, or deeper descendant of the calling agent may be
         stopped. The caller itself, ancestors, and siblings are not allowed.
         """
-        runtime = getattr(agent, "_process_runtime", None)
+        runtime = agent._process_runtime
         if runtime is not None:
             try:
                 return _stringify_result(await runtime.stop_subagent(target))
             except RuntimeError as exc:
                 raise _runtime_tool_error(exc) from exc
 
-        try:
-            recipient = agent.resolve_agent(target)
-        except (KeyError, TypeError) as exc:
-            raise ToolException(str(exc)) from exc
+        recipient = resolve_local_recipient(target)
         caller_path = agent.agent_path
         parent = recipient.parent_agent
         if parent is None or not recipient.agent_path.startswith(
@@ -342,16 +360,17 @@ def build_agent_tools(agent: BaseAgent) -> list[BaseTool]:
     @tool
     async def list_agents() -> str:
         """List all agents in the hierarchy and mark the calling agent."""
-        runtime = getattr(agent, "_process_runtime", None)
-        if runtime is not None:
-            paths = await runtime.list_agents()
-            return "\n".join(
-                f"{path}{' (self)' if path == agent.agent_path else ''}"
-                for path in paths
+        runtime = agent._process_runtime
+        paths = (
+            await runtime.list_agents()
+            if runtime is not None
+            else (
+                member.agent_path for member in agent.root_agent.walk_agents()
             )
+        )
         return "\n".join(
-            f"{member.agent_path}{' (self)' if member is agent else ''}"
-            for member in agent.root_agent.walk_agents()
+            f"{path}{' (self)' if path == agent.agent_path else ''}"
+            for path in paths
         )
 
     return [spawn_agent, send_message, wait_for, stop_agent, list_agents]
@@ -359,16 +378,3 @@ def build_agent_tools(agent: BaseAgent) -> list[BaseTool]:
 
 def _stringify_result(result: Any) -> str:
     return result if isinstance(result, str) else repr(result)
-
-
-def _completed_local_wait_targets(
-    recipients: Sequence[BaseAgent], waiting_agent: BaseAgent
-) -> list[tuple[str, str | None]]:
-    """Return idle targets or ones that would close a wait dependency cycle."""
-    completed = []
-    for recipient in recipients:
-        if not recipient.is_working:
-            completed.append((recipient.agent_path, None))
-        elif relation := recipient._wait_dependency_relation(waiting_agent):
-            completed.append((recipient.agent_path, relation))
-    return completed

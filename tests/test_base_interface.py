@@ -118,6 +118,20 @@ def tool_agent(chat_model, tmp_path):
     return create
 
 
+def test_graph_builds_once_after_subclass_initialization(chat_model, tmp_path):
+    class SpecializedAgent(DummyAgentWithTools):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+            self.initialized = True
+
+        def _build_graph(self):
+            assert self.initialized
+            super()._build_graph()
+
+    agent = SpecializedAgent(llm=chat_model, workspace=tmp_path)
+    assert agent.build_graph_calls == 1
+
+
 def test_agent_with_tools_defaults_to_empty_tool_dict(tool_agent):
     agent = tool_agent(tools=None)
     assert agent.tools == {}

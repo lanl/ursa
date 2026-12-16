@@ -49,12 +49,10 @@ def stub_execution_tools(monkeypatch):
         )
         return tool(search)
 
-    monkeypatch.setattr(
-        "ursa.agents.execution_agent.run_command", fake_run_command
-    )
+    monkeypatch.setattr("ursa.tools.agent_tools.run_command", fake_run_command)
     for source, label in (("web", "web"), ("arxiv", "arXiv"), ("osti", "OSTI")):
         monkeypatch.setattr(
-            f"ursa.agents.execution_agent.run_{source}_search",
+            f"ursa.tools.agent_tools.run_{source}_search",
             search_tool(source, label),
         )
 

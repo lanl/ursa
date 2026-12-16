@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Mapping
 from uuid import uuid4
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-InputLike = str | Mapping[str, Any]
+from ursa.agents.base import InputLike
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -30,14 +29,6 @@ class AgentMessage:
             self, "metadata", MappingProxyType(dict(self.metadata))
         )
         object.__setattr__(self, "config", MappingProxyType(dict(self.config)))
-
-
-@dataclass(slots=True)
-class _QueuedAgentMessage:
-    message: AgentMessage
-    response: asyncio.Future[Any] | None = None
-    on_start: Callable[[AgentMessage], Awaitable[None] | None] | None = None
-    on_end: Callable[[AgentMessage, bool], Awaitable[None] | None] | None = None
 
 
 def agent_message_system_instruction(sender: str, recipient: str) -> str:

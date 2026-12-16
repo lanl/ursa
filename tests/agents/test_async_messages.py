@@ -5,11 +5,15 @@ import pytest
 from langchain.tools import ToolException
 
 from ursa.agents.base import BaseAgent
+from ursa.agents.chat_agent import BasicChatAgent, ChatAgent
+from ursa.agents.execution_agent import ExecutionAgent
+from ursa.agents.planning_agent import PlanningAgent
 from ursa.messaging import AgentMessage
+from ursa.messaging.mixin import MailboxMixin
 from ursa.tools.agent_tools import build_agent_tools
 
 
-class MailboxAgent(BaseAgent):
+class MailboxAgent(MailboxMixin, BaseAgent):
     def __init__(self, *args, **kwargs):
         self.received: list[AgentMessage] = []
         kwargs.setdefault("enable_metrics", False)
@@ -67,8 +71,76 @@ async def mailbox(chat_model, tmp_path):
         await agent.stop_message_loop(descendants=True, cancel=True)
 
 
-def hierarchy_tool(agent: BaseAgent, name: str):
+def hierarchy_tool(agent: MailboxMixin, name: str):
     return {tool.name: tool for tool in build_agent_tools(agent)}[name]
+
+
+@pytest.mark.parametrize("agent_type", [BasicChatAgent, PlanningAgent])
+def test_plain_agents_have_no_mailbox(
+    mailbox, chat_model, tmp_path, agent_type
+):
+    agent = agent_type(llm=chat_model, workspace=tmp_path)
+    assert not isinstance(agent, MailboxMixin)
+    assert not hasattr(agent, "post_message")
+    assert not hasattr(agent, "_message_inbox")
+
+    root = mailbox()
+    for child in (agent, agent_type):
+        with pytest.raises(TypeError, match="MailboxMixin"):
+            root.spawn_subagent("child", child)
+    assert not root.subagents
+
+
+async def test_chat_and_execution_share_a_local_hierarchy(mailbox, monkeypatch):
+    chat = mailbox(ChatAgent)
+    worker = chat.spawn_subagent("worker", ExecutionAgent)
+    assert isinstance(worker, MailboxMixin)
+    assert worker.resolve_agent("parent") is chat
+
+    async def receive(inputs, **config):
+        return inputs["messages"][-1].content, config["metadata"]
+
+    monkeypatch.setattr(worker, "_ainvoke", receive)
+    content, metadata = await chat.ask_agent("worker", "Check the results")
+    assert content == "Check the results"
+    assert metadata["ursa_message_sender"] == "root"
+    assert metadata["ursa_message_recipient"] == "root/worker"
+
+
+async def test_detached_subtree_can_be_reused_within_limits(mailbox):
+    root = mailbox()
+    worker = root.spawn_subagent("worker")
+    worker.spawn_subagent("helper")
+    await worker.request("start")
+
+    with pytest.raises(RuntimeError, match="running child"):
+        root.detach_subagent("worker")
+    assert await root.despawn_subagent("worker") is worker
+    assert worker.parent_agent is None
+    assert not worker.message_loop_running
+
+    with pytest.raises(RuntimeError, match="max_depth=1"):
+        mailbox(subagent_max_depth=1).attach_subagent("worker", worker)
+    root.attach_subagent("renamed", worker)
+    assert worker.resolve_agent("helper").agent_path == "root/renamed/helper"
+
+
+async def test_cancel_during_start_settles_request_and_drains_inbox(mailbox):
+    agent = mailbox()
+    started = asyncio.Event()
+
+    async def on_start(message):
+        started.set()
+        await asyncio.Event().wait()
+
+    request = asyncio.create_task(agent.request("queued", on_start=on_start))
+    async with asyncio.timeout(2):
+        await started.wait()
+        await agent.stop_message_loop(cancel=True)
+        await agent.wait_for_messages()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+    assert not agent.is_working
 
 
 async def test_user_can_post_and_request_messages(mailbox):
@@ -93,15 +165,9 @@ async def test_user_can_post_and_request_messages(mailbox):
 
 async def test_agents_spawn_hierarchies_and_message_siblings(mailbox):
     root = mailbox()
-    analyst = root.spawn_subagent(
-        "analyst",
-    )
-    reviewer = root.spawn_subagent(
-        "reviewer",
-    )
-    specialist = analyst.spawn_subagent(
-        "specialist",
-    )
+    analyst = root.spawn_subagent("analyst")
+    reviewer = root.spawn_subagent("reviewer")
+    specialist = analyst.spawn_subagent("specialist")
 
     assert root.hierarchy_name == "root"
     assert [agent.agent_path for agent in root.walk_agents()] == [
@@ -265,9 +331,7 @@ async def test_hierarchy_tool_propagates_callbacks_to_child(mailbox):
             self.lifecycle.append(("end", path, message_id, succeeded))
 
     root = mailbox()
-    reviewer = root.spawn_subagent(
-        "reviewer",
-    )
+    reviewer = root.spawn_subagent("reviewer")
     callback = HierarchyCallback()
     root._current_agent_message = AgentMessage(
         content="delegate",

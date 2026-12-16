@@ -25,7 +25,6 @@ Entry points:
 - main() shows a minimal demo that writes and runs a script.
 """
 
-# from langchain_core.runnables.graph import MermaidDrawMethod
 from copy import deepcopy
 from pathlib import Path
 from typing import (
@@ -53,28 +52,13 @@ from langgraph.types import Command, Overwrite
 from pydantic import BaseModel, Field
 
 from ursa.agents.base import AgentContext, AgentWithTools, BaseAgent
+from ursa.messaging.mixin import MailboxMixin
 from ursa.prompt_library.execution_prompts import (
     executor_prompt,
     get_review_prompt,
     recap_prompt,
 )
-from ursa.tools import (
-    download_file_tool,
-    edit_code,
-    edit_experience,
-    list_experiences,
-    read_experience,
-    read_file,
-    run_command,
-    write_code,
-    write_experience,
-)
-from ursa.tools.read_image_tool import read_image_tool
-from ursa.tools.search_tools import (
-    run_arxiv_search,
-    run_osti_search,
-    run_web_search,
-)
+from ursa.tools.agent_tools import build_workspace_tools
 from ursa.util.structured_output import invoke_structured
 
 # Bound review/executor ping-pong without forcing tool use for text-only tasks.
@@ -159,52 +143,12 @@ def command_safe(state: ExecutionState) -> Literal["safe", "unsafe"]:
     return "safe"
 
 
-# Main module class
-class ExecutionAgent(AgentWithTools, BaseAgent[ExecutionState]):
-    """Orchestrates model-driven code execution, tool calls, and state management.
+class ExecutionAgent(MailboxMixin, AgentWithTools, BaseAgent[ExecutionState]):
+    """Run and review code with workspace tools and subagent coordination.
 
-    Orchestrates model-driven code execution, tool calls, and state management for
-    iterative program synthesis and shell interaction.
-
-    This agent wraps an LLM with a small execution graph that alternates
-    between issuing model queries, invoking tools (read, run, write, edit, search),
-    performing safety checks, and summarizing progress. It manages a
-    workspace on disk, optional symlinks.
-
-    Args:
-        llm (BaseChatModel): Model identifier or bound chat model
-            instance. If a string is provided, the BaseAgent initializer will
-            resolve it.
-        log_state (bool): When True, the agent writes intermediate json state
-            to disk for debugging and auditability.
-        **kwargs: Passed through to the BaseAgent constructor (e.g., model
-            configuration, checkpointer).
-
-    Attributes:
-        safe_codes (list[str]): List of trusted programming languages for the
-            agent. Defaults to python and julia
-        executor_prompt (str): Prompt used when invoking the executor LLM
-            loop.
-        recap_prompt (str): Prompt used to request concise summaries for
-            final output.
-        tools (dict[str, Tool]): Tools available to the agent (run_command, write_code,
-            edit_code, read_file, run_web_search, run_osti_search, run_arxiv_search),
-            keyed by tool name for quick lookups.
-        tool_node (ToolNode): Graph node that dispatches tool calls.
-        llm (BaseChatModel): Base LLM instance used for summaries and recap.
-        tool_llm (BaseChatModel): Tool-bound LLM used for the execution loop.
-
-    Methods:
-        query_executor(state): Send messages to the executor LLM, ensure
-            workspace exists, and handle symlink setup before returning the
-            model response.
-        recap(state): Produce a summary of recent interactions.
-        _build_graph(): Construct and compile the StateGraph for the agent
-            loop.
-
-    Raises:
-        AttributeError: Accessing the .action attribute raises to encourage
-            using .stream(...) or .invoke(...).
+    The executor uses a tool-bound model for iterative work and the original
+    model for review and recap. Pass ``extra_tools`` to extend the tool set or
+    ``use_web=True`` to enable web, OSTI, and arXiv search.
     """
 
     state_type = ExecutionState
@@ -220,24 +164,7 @@ class ExecutionAgent(AgentWithTools, BaseAgent[ExecutionState]):
         safe_codes: list[str] | None = None,
         **kwargs,
     ):
-        default_tools = [
-            run_command,
-            write_code,
-            edit_code,
-            read_file,
-            download_file_tool,
-            read_image_tool,
-            read_experience,
-            write_experience,
-            edit_experience,
-            list_experiences,
-        ]
-        if use_web:
-            default_tools.extend([
-                run_web_search,
-                run_osti_search,
-                run_arxiv_search,
-            ])
+        default_tools = build_workspace_tools(use_web)
         if extra_tools:
             default_tools.extend(extra_tools)
 

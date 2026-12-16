@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Generic, TypeVar
@@ -12,6 +13,19 @@ T = TypeVar("T")
 
 class SubagentLimitError(RuntimeError):
     """A hierarchy policy rejected creation of another subagent."""
+
+
+def validate_subagent_name(name: str) -> None:
+    """Accept a single, unambiguous hierarchy path component."""
+    if (
+        not isinstance(name, str)
+        or name in {"self", "parent", "root"}
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
+    ):
+        raise ValueError(
+            "Subagent names must start with an alphanumeric character and "
+            "contain only letters, digits, '.', '-', or '_'"
+        )
 
 
 def check_capacity(
