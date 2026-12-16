@@ -49,7 +49,6 @@ class Turn(Static):
         self._commands_by_tool_call_id: dict[str, RunCommandCard] = {}
         self._commands_overlapped = False
         self._tool_calls_by_id: dict[str, ToolCallCard] = {}
-        self._pending_term_launches: dict[str, str] = {}
         self._edits_by_id: dict[str, EditCard] = {}
         self._summary_count = 0
         self._summary_cards: dict[str, EventCard] = {}
@@ -321,27 +320,12 @@ class Turn(Static):
 
     async def _term_event(self, tool: str, payload: Mapping[str, Any]) -> None:
         if tool == "term":
-            run_id = str(
-                payload.get("_run_id") or payload.get("tool_call_id") or ""
-            )
             if payload.get("phase") == "start":
-                command = str(payload.get("cmd") or "")
-                self._pending_term_launches[run_id] = command
-                self.update_activity(f"Running {command or 'terminal command'}")
+                self.update_activity(
+                    f"Running {payload.get('cmd') or 'terminal command'}"
+                )
                 return
 
-            command = self._pending_term_launches.pop(run_id, None)
-            if command is not None:
-                payload = {"cmd": command, **payload}
-                if self._pending_term_launches:
-                    latest = next(
-                        reversed(self._pending_term_launches.values())
-                    )
-                    self.update_activity(
-                        f"Running {latest or 'terminal command'}"
-                    )
-                else:
-                    self.update_activity("Thinking…")
             # Foreground stdout can contain anything, even a JSON session handle.
             message = payload.get("tool_message")
             handle = (

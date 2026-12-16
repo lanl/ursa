@@ -17,7 +17,7 @@ def test_network_policy_removes_builtin_network_tools(
 
     agent = ChatAgent(llm=chat_model, workspace=tmpdir, use_web=True)
 
-    assert "run_command" in agent.tools
+    assert "term" in agent.tools
     assert "download_file_tool" not in agent.tools
     assert "run_web_search" not in agent.tools
     assert "run_osti_search" not in agent.tools

@@ -20,7 +20,14 @@ from ursa.sandbox import BaseSandbox, LinuxBwrapSandbox
 
 from .base import TERM_COLS, TERM_ROWS, TermSession
 from .keys import TerminalKey, key_payload
-from .posix import reap_group
+from .posix import kill_group, reap_group
+
+
+def _native_handle(ctype, create, free, *args):
+    """Return a native handle that CFFI releases when its with-block exits."""
+    result = ffi.new(ctype + "*")
+    check(create(ffi.NULL, result, *args), ctype)
+    return ffi.gc(result[0], free)
 
 
 class GhosttyTerm(TermSession):
@@ -31,7 +38,7 @@ class GhosttyTerm(TermSession):
         self.pid = 0
         self._output_done = asyncio.Event()
         self._write_lock = asyncio.Lock()
-        self._writable: asyncio.Future[None] | None = None
+        self._writable = asyncio.Event()
         self._read_error: Exception | None = None
         self._replies = bytearray()
         self._reply_task: asyncio.Task[None] | None = None
@@ -52,13 +59,12 @@ class GhosttyTerm(TermSession):
                 try:
                     os.close(fd)
                     if isinstance(sandbox, LinuxBwrapSandbox):
-                        # The shell inside bwrap's new session claims this PTY.
-                        # Its supervisor must not receive foreground signals.
+                        # The shell inside bwrap claims the PTY in its own session.
                         os.setsid()
                         for stream in (0, 1, 2):
                             os.dup2(slave, stream)
-                        if slave > 2:
-                            os.close(slave)
+                            os.set_inheritable(stream, True)
+                        # Any extra slave descriptor from openpty closes on exec.
                     else:
                         os.login_tty(slave)
                     os.chdir(cwd)
@@ -67,6 +73,7 @@ class GhosttyTerm(TermSession):
                     os._exit(127)
         except BaseException:
             os.close(fd)
+            self.vt.close()
             raise
         finally:
             os.close(slave)
@@ -107,19 +114,17 @@ class GhosttyTerm(TermSession):
     async def _flush_replies(self) -> None:
         """Return Ghostty's device and cursor reports to their requesting app."""
         try:
-            while self._replies and self.fd is not None and not self.closed:
+            while self._replies:
                 replies = bytes(self._replies)
                 self._replies.clear()
                 await self.send_bytes(replies)
-                if self.fd is not None:
-                    asyncio.get_running_loop().add_reader(
-                        self.fd, self._read_ready
-                    )
         except (OSError, RuntimeError):
             # The child may exit between sending the query and reading its reply.
             pass
         finally:
             self._reply_task = None
+            if self.fd is not None:
+                asyncio.get_running_loop().add_reader(self.fd, self._read_ready)
 
     def _end_output(self) -> None:
         fd = self.fd
@@ -127,7 +132,7 @@ class GhosttyTerm(TermSession):
             loop = asyncio.get_running_loop()
             loop.remove_reader(fd)
             loop.remove_writer(fd)
-            self._wake_writer()
+            self._writable.set()
             os.close(fd)
             self.fd = None
         self._output_done.set()
@@ -141,11 +146,9 @@ class GhosttyTerm(TermSession):
             ) from self._read_error
         return code
 
-    def _wake_writer(self) -> None:
-        if self._writable is not None and not self._writable.done():
-            self._writable.set_result(None)
-
     async def send_bytes(self, data: bytes) -> None:
+        if not data:
+            return
         async with self._write_lock:
             view = memoryview(data)
             while view:
@@ -159,14 +162,13 @@ class GhosttyTerm(TermSession):
                     view = view[size:]
                 except BlockingIOError:
                     loop = asyncio.get_running_loop()
-                    self._writable = loop.create_future()
-                    loop.add_writer(fd, self._wake_writer)
+                    self._writable.clear()
+                    loop.add_writer(fd, self._writable.set)
                     try:
-                        await self._writable
+                        await self._writable.wait()
                     finally:
                         if self.fd == fd:
                             loop.remove_writer(fd)
-                        self._writable = None
 
     def contents(self) -> str:
         return self.vt.contents()
@@ -188,21 +190,18 @@ class GhosttyTerm(TermSession):
         opts.emit = lib.GHOSTTY_FORMATTER_FORMAT_VT
         opts.selection = selection
         opts.trim = True
-        formatter = ffi.new("GhosttyFormatter*")
-        check(
-            lib.ghostty_formatter_terminal_new(
-                ffi.NULL, formatter, self.vt._t[0], opts[0]
-            ),
-            "styled screen",
-        )
-        try:
+        with _native_handle(
+            "GhosttyFormatter",
+            lib.ghostty_formatter_terminal_new,
+            lib.ghostty_formatter_free,
+            self.vt._t[0],
+            opts[0],
+        ) as formatter:
             return read_buf(
                 lambda buf, size, n: lib.ghostty_formatter_format_buf(
-                    formatter[0], buf, size, n
+                    formatter, buf, size, n
                 )
             )
-        finally:
-            lib.ghostty_formatter_free(formatter[0])
 
     def key_bytes(self, key: TerminalKey) -> bytes:
         return key_payload(key, enter=b"\r", application_cursor=self.vt.mode(1))
@@ -221,8 +220,7 @@ class GhosttyTerm(TermSession):
         payload = self._mouse_bytes(
             row, col, lib.GHOSTTY_MOUSE_BUTTON_LEFT, click=True
         )
-        if payload:
-            await self.send_bytes(payload)
+        await self.send_bytes(payload)
 
     async def scroll(self, row: int, col: int, delta: int) -> None:
         if not 0 < abs(delta) <= 100:
@@ -233,8 +231,7 @@ class GhosttyTerm(TermSession):
             else lib.GHOSTTY_MOUSE_BUTTON_FOUR
         )
         payload = self._mouse_bytes(row, col, button)
-        if payload:
-            await self.send_bytes(payload * abs(delta))
+        await self.send_bytes(payload * abs(delta))
 
     def _mouse_bytes(
         self, row: int, col: int, button: int, *, click: bool = False
@@ -245,47 +242,47 @@ class GhosttyTerm(TermSession):
         if not (0 <= row < rows and 0 <= col < cols):
             raise ValueError("mouse position is outside the terminal")
         assert self.vt._t is not None
-        encoder = ffi.new("GhosttyMouseEncoder*")
-        check(lib.ghostty_mouse_encoder_new(ffi.NULL, encoder), "mouse encoder")
-        try:
+        with (
+            _native_handle(
+                "GhosttyMouseEncoder",
+                lib.ghostty_mouse_encoder_new,
+                lib.ghostty_mouse_encoder_free,
+            ) as encoder,
+            _native_handle(
+                "GhosttyMouseEvent",
+                lib.ghostty_mouse_event_new,
+                lib.ghostty_mouse_event_free,
+            ) as event,
+        ):
             lib.ghostty_mouse_encoder_setopt_from_terminal(
-                encoder[0], self.vt._t[0]
+                encoder, self.vt._t[0]
             )
             size = init_sized("GhosttyMouseEncoderSize")
             size.screen_width, size.screen_height = cols * 8, rows * 16
             size.cell_width, size.cell_height = 8, 16
             lib.ghostty_mouse_encoder_setopt(
-                encoder[0], lib.GHOSTTY_MOUSE_ENCODER_OPT_SIZE, size
+                encoder, lib.GHOSTTY_MOUSE_ENCODER_OPT_SIZE, size
             )
-            event = ffi.new("GhosttyMouseEvent*")
-            check(lib.ghostty_mouse_event_new(ffi.NULL, event), "mouse event")
-            try:
-                position = ffi.new(
-                    "GhosttyMousePosition*",
-                    {"x": col * 8 + 4, "y": row * 16 + 8},
+            lib.ghostty_mouse_event_set_position(
+                event, (col * 8 + 4, row * 16 + 8)
+            )
+            lib.ghostty_mouse_event_set_button(event, button)
+            actions = [lib.GHOSTTY_MOUSE_ACTION_PRESS]
+            if click:
+                actions.append(lib.GHOSTTY_MOUSE_ACTION_RELEASE)
+            data = bytearray()
+            # Each mouse report consists of a handful of decimal coordinates.
+            buf, count = ffi.new("uint8_t[128]"), ffi.new("size_t*")
+            for action in actions:
+                lib.ghostty_mouse_event_set_action(event, action)
+                check(
+                    lib.ghostty_mouse_encoder_encode(
+                        encoder, event, buf, len(buf), count
+                    ),
+                    "mouse encode",
                 )
-                lib.ghostty_mouse_event_set_position(event[0], position[0])
-                lib.ghostty_mouse_event_set_button(event[0], button)
-                actions = [lib.GHOSTTY_MOUSE_ACTION_PRESS]
-                if click:
-                    actions.append(lib.GHOSTTY_MOUSE_ACTION_RELEASE)
-                data = bytearray()
-                for action in actions:
-                    lib.ghostty_mouse_event_set_action(event[0], action)
-                    # A mouse report is at most a handful of decimal coordinates.
-                    buf, count = ffi.new("uint8_t[128]"), ffi.new("size_t*")
-                    check(
-                        lib.ghostty_mouse_encoder_encode(
-                            encoder[0], event[0], buf, len(buf), count
-                        ),
-                        "mouse encode",
-                    )
-                    data.extend(ffi.buffer(buf, count[0])[:])
-                return bytes(data)
-            finally:
-                lib.ghostty_mouse_event_free(event[0])
-        finally:
-            lib.ghostty_mouse_encoder_free(encoder[0])
+                data.extend(ffi.buffer(buf, count[0])[:])
+            return bytes(data)
 
     async def close(self) -> None:
         self.closed = True
@@ -298,12 +295,7 @@ class GhosttyTerm(TermSession):
                     foreground = os.tcgetpgrp(self.fd)
                     if foreground > 0 and foreground != self.pid:
                         os.killpg(foreground, signal.SIGKILL)
-            try:
-                os.killpg(self.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                # forkpty's child may not have established its group yet.
-                with suppress(ProcessLookupError):
-                    os.kill(self.pid, signal.SIGKILL)
+            kill_group(self.pid)
         self._end_output()
         try:
             # Capture errors are delivered by wait/read. Cleanup still succeeds.

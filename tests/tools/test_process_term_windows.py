@@ -120,10 +120,17 @@ async def test_close_terminates_the_process_tree(session, outcome):
     assert child.exited.is_set() and term.completion.done()
 
 
-async def test_close_releases_output_pipe_inherited_by_descendant(session):
+@pytest.mark.parametrize("has_transport", [True, False])
+async def test_close_releases_output_pipe_inherited_by_descendant(
+    session, has_transport
+):
     term, child, spawn = session
+    # An alternate event loop may hide asyncio's private transport.
+    if not has_transport:
+        del child._transport
     child.exit(0, eof=False)
     await asyncio.wait_for(term.close(), timeout=5)
     spawn.assert_awaited_once()
-    child._transport.close.assert_called_once()
+    if has_transport:
+        child._transport.close.assert_called_once()
     assert term.completion.cancelled()

@@ -1,13 +1,9 @@
 import asyncio
-from typing import cast
 
-import pytest
 from langchain_core.messages import ToolMessage
 from textual.containers import VerticalScroll
 from textual.widgets import Static
 
-from tests.cli._app_fakes import FakeHITL
-from ursa.cli.runtime import HITL
 from ursa.cli.tui.app import UrsaTextualApp
 from ursa.cli.tui.event_cards import TermCard, ToolCallCard
 from ursa.cli.tui.event_handler import TextualEventHandler
@@ -15,13 +11,34 @@ from ursa.cli.tui.turn import Turn
 from ursa.cli.tui.widgets import ActivityIndicator
 
 
-@pytest.fixture
-def app(tmp_path):
-    return UrsaTextualApp(cast(HITL, FakeHITL(tmp_path)))
+async def test_events_without_callback_ids_and_invalid_session_inputs(
+    app: UrsaTextualApp, tmp_path
+):
+    async with app.run_test():
+        turn = Turn("inspect terminal", tmp_path)
+        await app.query_one("#conversation", VerticalScroll).mount(turn)
+        read = {"tool": "term_read", "term_id": "aaaa1111"}
+        for phase in ("start", "end", "start", "error"):
+            await turn.event({**read, "phase": phase})
+        card = turn.query_one(TermCard)
+        assert (card.call_count, card.error_count) == (2, 1)
+        assert (
+            str(card.query_one(".term-card-error", Static).content)
+            == "term_read failed"
+        )
+
+        await turn.event({
+            **read,
+            "term_id": "bad",
+            "phase": "error",
+            "error": "Invalid ID",
+        })
+        assert turn.query_one(ToolCallCard).is_mounted
+        assert len(turn.query(TermCard)) == 1
 
 
 async def test_interleaved_tools_group_by_session_within_each_turn(
-    app, tmp_path
+    app: UrsaTextualApp, tmp_path
 ):
     async with app.run_test():
         conversation = app.query_one("#conversation", VerticalScroll)
@@ -81,7 +98,7 @@ async def test_interleaved_tools_group_by_session_within_each_turn(
 
 
 async def test_foreground_commands_share_click_to_view_transcript(
-    app, tmp_path
+    app: UrsaTextualApp, tmp_path
 ):
     async with app.run_test():
         turn = Turn("inspect workspace", tmp_path)
@@ -122,7 +139,7 @@ async def test_foreground_commands_share_click_to_view_transcript(
 
 
 async def test_concurrent_launches_separate_foreground_failures_and_retained_sessions(
-    app, tmp_path
+    app: UrsaTextualApp, tmp_path
 ):
     async with app.run_test():
         turn = Turn("start jobs", tmp_path)

@@ -35,6 +35,17 @@ class TextualEventHandler(AsyncCallbackHandler):
     async def _emit(self, data: dict[str, Any]) -> None:
         """Apply callback data on Textual's event-loop thread."""
         data.setdefault("_received_at", monotonic())
+        if data.get("tool") == "term" and data.get("phase") != "start":
+            # The callback table already contains the other launches in flight.
+            command = next(
+                (
+                    call.get("cmd") or "terminal command"
+                    for call in reversed(self.tools.values())
+                    if call["tool"] == "term"
+                ),
+                None,
+            )
+            data["message"] = f"Running {command}" if command else "Thinking…"
         if self.app.is_ui_thread:
             await self.app.add_turn_event(self.turn, data)
         else:

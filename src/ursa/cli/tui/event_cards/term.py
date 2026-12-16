@@ -3,6 +3,7 @@
 """Compact session summary linking terminal calls to the terminal browser."""
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from textual import events
@@ -14,16 +15,14 @@ from ursa.cli.tui.event_cards.base import EventCard
 
 
 class TermCard(EventCard):
+    @dataclass
     class ViewRequested(Message):
-        def __init__(
-            self, term_id: str | None, transcript: list[str] | None = None
-        ) -> None:
-            super().__init__()
-            self.term_id = term_id
-            self.transcript = transcript
+        term_id: str | None
+        transcript: list[str] | None = None
 
     def __init__(self, term_id: str | None) -> None:
-        super().__init__(f"term:{term_id or 'foreground'}", "Terminal")
+        title = f"Terminal {term_id}" if term_id else "Terminal"
+        super().__init__(f"term:{term_id or 'foreground'}", title)
         self.term_id = term_id
         self.transcript: list[str] | None = [] if term_id is None else None
         self.command = ""
@@ -57,16 +56,14 @@ class TermCard(EventCard):
 
         if tool == "term" and isinstance(cmd := payload.get("cmd"), str):
             self.command = cmd
-        failed = phase == "error" or payload.get("status") == "error"
-        if failed:
+        output = payload.get("result", "")
+        if phase == "error" or payload.get("status") == "error":
             self._failures.add(run_id)
             self._last_error = str(
-                payload.get("error")
-                or payload.get("result")
-                or f"{tool} failed"
+                payload.get("error") or output or f"{tool} failed"
             )
+            output = self._last_error
         if self.transcript is not None and run_id not in self._calls:
-            output = self._last_error if failed else payload.get("result", "")
             self.transcript.append(f"$ {self.command}\n{output}")
         self._calls.add(run_id)
         self.refresh_content()
@@ -75,8 +72,7 @@ class TermCard(EventCard):
         if not self.is_mounted:
             return
         count = self.call_count
-        title = f"Terminal {self.term_id}" if self.term_id else "Terminal"
-        title += f" · {count} {'call' if count == 1 else 'calls'}"
+        title = f"{self.label} · {count} {'call' if count == 1 else 'calls'}"
         if self.error_count:
             title += f" · {self.error_count} failed"
         self.query_one(".term-card-title", Static).update(title)

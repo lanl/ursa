@@ -68,18 +68,13 @@ the allocated window may only become available after the first response.
 
 ### View managed terminals
 
-Calls to the same managed terminal share one card per conversation turn.
-Select **Click to view** to open that session. Short foreground commands share
-a separate card that opens a transcript of their commands and output.
+Select **Click to view** on a terminal card to open its session. Each turn
+groups calls by terminal and collects short commands in one transcript.
 
-Run `/terms` to open the newest managed session. Select another ID to see its
-current output and use the scrollbars to inspect a larger view. Ghostty sessions
-show the styled terminal screen. Pipe-backed sessions show recent process output.
-
-The pane follows new output at the bottom. Scroll up to read earlier lines,
-then scroll back to the bottom to resume following. Press **Escape** or **Q**
-to return to the conversation. For sending input, waiting for a prompt, and
-reading older output, see the [terminal tools reference](../reference/terminal.md).
+`/terms` opens the newest session. Select an ID to switch terminals. Scroll up
+to pause following new output and return to the bottom to resume. Press **Esc**
+or **Q** to return to the conversation. See [terminal tools](../reference/terminal.md)
+for input, prompt waits, and history.
 
 ## 3. Chat with the assistant
 

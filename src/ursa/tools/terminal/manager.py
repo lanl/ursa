@@ -9,14 +9,21 @@ import os
 import secrets
 import threading
 from pathlib import Path
+from typing import Any, Coroutine, TypeVar
 
 from .base import TERM_MAX_SESSIONS, TerminalRead, TermSession
 from .keys import TerminalKey
 from .process import ProcessTerm
 
+T = TypeVar("T")
+
+
+def _backend_name() -> str:
+    return os.getenv("URSA_TERM_BACKEND", "auto").strip().lower()
+
 
 def _backend() -> type[TermSession]:
-    name = os.environ.get("URSA_TERM_BACKEND", "auto").strip().lower()
+    name = _backend_name()
     if name not in {"auto", "ghostty", "process"}:
         raise ValueError(
             "URSA_TERM_BACKEND must be one of: auto, ghostty, process"
@@ -35,6 +42,8 @@ def _backend() -> type[TermSession]:
 
 
 class TermManager:
+    """Own the sessions on one loop, even across separate agent invocations."""
+
     def __init__(self):
         self._sessions: dict[str, TermSession] = {}
         self._lock = threading.Lock()
@@ -53,13 +62,9 @@ class TermManager:
             name = _backend().__name__.removesuffix("Term")
         except (ValueError, RuntimeError) as exc:
             return f"Unavailable ({exc})"
-        forced = (
-            os.environ.get("URSA_TERM_BACKEND", "auto").strip().lower()
-            != "auto"
-        )
-        return f"{name} (forced)" if forced else name
+        return name if _backend_name() == "auto" else f"{name} (forced)"
 
-    def _submit(self, coroutine):
+    def _submit(self, coroutine: Coroutine[Any, Any, T]):
         with self._lock:
             if self._loop is None:
                 self._loop = asyncio.new_event_loop()
@@ -71,7 +76,7 @@ class TermManager:
             loop = self._loop
         return asyncio.run_coroutine_threadsafe(coroutine, loop)
 
-    def run_sync(self, coroutine):
+    def run_sync(self, coroutine: Coroutine[Any, Any, T]) -> T:
         """Run a synchronous caller's tool operation on the persistent loop."""
         try:
             loop = asyncio.get_running_loop()
@@ -97,17 +102,24 @@ class TermManager:
 
     async def create(self, command: str, *, cwd: Path) -> TermSession:
         creation = self._submit(self._create(command, cwd))
+        pending = asyncio.wrap_future(creation)
         try:
-            return await asyncio.shield(asyncio.wrap_future(creation))
+            return await asyncio.shield(pending)
         except asyncio.CancelledError:
-            # The caller never received its ID. Reclaim any completed launch.
+            # The caller's loop may shut down before startup finishes. Reclaim
+            # the actual session on our loop, even if its ID has been reused.
             def reclaim(future):
                 if not future.cancelled() and future.exception() is None:
+                    session = future.result()
                     self._submit(
-                        self._remove(future.result().term_id, missing_ok=True)
+                        self._remove(session.term_id, expected=session)
                     )
 
             creation.add_done_callback(reclaim)
+            # Consume a late startup error on the caller's asyncio wrapper.
+            pending.add_done_callback(
+                lambda f: not f.cancelled() and f.exception()
+            )
             raise
 
     async def _create(self, command: str, cwd: Path) -> TermSession:
@@ -118,8 +130,9 @@ class TermManager:
                 raise RuntimeError(
                     f"At most {TERM_MAX_SESSIONS} terminal sessions; close a session first"
                 )
-            while (term_id := secrets.token_hex(4)) in self._sessions:
-                pass
+            term_id = secrets.token_hex(4)
+            while term_id in self._sessions:
+                term_id = secrets.token_hex(4)
             session = _backend()(term_id)
             await session.start(command, cwd)
             with self._lock:
@@ -187,9 +200,14 @@ class TermManager:
             asyncio.wrap_future(self._submit(self._remove(term_id)))
         )
 
-    async def _remove(self, term_id: str, *, missing_ok: bool = False) -> None:
+    async def _remove(
+        self, term_id: str, *, expected: TermSession | None = None
+    ) -> None:
         async with self._lifecycle:
-            if missing_ok and term_id not in self._sessions:
+            if (
+                expected is not None
+                and self._sessions.get(term_id) is not expected
+            ):
                 return
             await self._close(term_id)
 

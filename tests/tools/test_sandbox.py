@@ -21,6 +21,7 @@ def test_factory_builds_argv_prefix(
 ):
     monkeypatch.setenv("URSA_SBX", "1")
     monkeypatch.delenv("URSA_SAFETY_LEVEL", raising=False)
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "1")
     monkeypatch.setenv("URSA_ACCESS_NETWORK", "0")
     monkeypatch.setattr("platform.system", lambda: host)
     monkeypatch.setattr(backend, "sbx_path", program)
@@ -32,6 +33,11 @@ def test_factory_builds_argv_prefix(
     assert deny_network in " ".join(sandbox.argv_prefix)
     monkeypatch.delenv("URSA_ACCESS_NETWORK")
     assert deny_network not in " ".join(
+        BaseSandbox._get_sandbox(tmp_path).argv_prefix
+    )
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    monkeypatch.setenv("URSA_ACCESS_NETWORK", "1")
+    assert deny_network in " ".join(
         BaseSandbox._get_sandbox(tmp_path).argv_prefix
     )
     monkeypatch.setattr(backend, "is_working", lambda self: False)
@@ -51,3 +57,39 @@ def test_disabled_sandbox_has_empty_prefix(
     sandbox = BaseSandbox._get_sandbox(tmp_path)
     assert isinstance(sandbox, NoSandbox)
     assert sandbox.argv_prefix == []
+
+
+@pytest.mark.parametrize("backend", [LinuxBwrapSandbox, MacSandbox])
+def test_terminal_prefix_only_grants_the_requested_pty(
+    tmp_path, monkeypatch, backend
+):
+    monkeypatch.setattr(backend, "sbx_path", "sandbox")
+    sandbox = backend(tmp_path, [], tty="/dev/ttys123")
+    prefix = sandbox.argv_prefix
+    if isinstance(sandbox, LinuxBwrapSandbox):
+        assert prefix[-5:] == ["--", "setsid", "--ctty", "--wait", "--"]
+    else:
+        assert '(literal "/dev/tty") (literal "/dev/ttys123")' in prefix[2]
+    monkeypatch.setattr(backend, "sbx_path", None)
+    with pytest.raises(SandboxError, match="not on path"):
+        _ = sandbox.argv_prefix
+
+
+def test_factory_rejects_an_unsupported_platform(tmp_path, monkeypatch):
+    monkeypatch.setenv("URSA_SBX", "1")
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "1")
+    monkeypatch.delenv("URSA_SAFETY_LEVEL", raising=False)
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    with pytest.raises(SandboxError, match="Unsupported platform Windows"):
+        BaseSandbox._get_sandbox(tmp_path)
+
+
+def test_factory_cannot_disable_sandbox_under_global_network_policy(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("URSA_SBX", "0")
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    monkeypatch.setenv("URSA_ACCESS_NETWORK", "1")
+    monkeypatch.setattr("platform.system", lambda: "Linux")
+    with pytest.raises(RuntimeError, match="incompatible with URSA_SBX=0"):
+        BaseSandbox._get_sandbox(tmp_path)

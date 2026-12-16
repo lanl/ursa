@@ -9,6 +9,17 @@ import signal
 from contextlib import closing, suppress
 
 
+def kill_group(pid: int) -> None:
+    """Stop a terminal group while the caller still owns its leader's PID."""
+    try:
+        os.killpg(pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        # The child may still be starting its session. Darwin also reports
+        # EPERM when the only remaining group member is a zombie.
+        with suppress(ProcessLookupError, PermissionError):
+            os.kill(pid, signal.SIGKILL)
+
+
 async def reap_group(pid: int) -> int:
     """Kill background jobs while the unreaped leader still reserves its PID."""
     if hasattr(os, "waitid"):
@@ -34,8 +45,6 @@ async def reap_group(pid: int) -> int:
                     await ready.wait()
                 finally:
                     loop.remove_reader(queue.fileno())
-    # Darwin reports EPERM when only the zombie leader remains.
-    with suppress(ProcessLookupError, PermissionError):
-        os.killpg(pid, signal.SIGKILL)
+    kill_group(pid)
     _, status = os.waitpid(pid, 0)
     return os.waitstatus_to_exitcode(status)

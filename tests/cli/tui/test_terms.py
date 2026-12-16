@@ -5,14 +5,14 @@ import asyncio
 from rich.text import Text  # noqa: TID251
 from textual.containers import ScrollableContainer, VerticalScroll
 from textual.widgets import OptionList, Static
+from textual.widgets.option_list import Option
 
-from tests.cli._app_fakes import FakeHITL
 from tests.tui.utils import await_screen, eventually
 from ursa.cli.tui.app import UrsaTextualApp
 from ursa.cli.tui.event_cards import TermCard
 from ursa.cli.tui.event_handler import TextualEventHandler
 from ursa.cli.tui.turn import Turn
-from ursa.cli.tui.widgets import PromptArea, TermsScreen
+from ursa.cli.tui.widgets import InformationScreen, PromptArea, TermsScreen
 
 
 class Terminals:
@@ -20,20 +20,25 @@ class Terminals:
         self.screens = screens
         self.calls: list[str] = []
 
-    def ids(self):
+    def ids(self) -> tuple[str, ...]:
         return tuple(self.screens)
 
-    async def styled_screen(self, term_id: str):
+    async def styled_screen(self, term_id: str) -> str:
         self.calls.append(term_id)
         return self.screens[term_id]
 
 
+def selected(picker: OptionList) -> Option:
+    option = picker.highlighted_option
+    assert option is not None
+    return option
+
+
 async def test_slash_terms_shows_only_selected_live_screen(
-    tmp_path, monkeypatch
+    app: UrsaTextualApp, monkeypatch
 ):
     terminals = Terminals(first="first frame", newest="\x1b[7mselected\x1b[0m")
     monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
-    app = UrsaTextualApp(FakeHITL(tmp_path))
 
     async with app.run_test() as pilot:
         await pilot.press("/", "t", "e", "r", "m", "s", "enter")
@@ -60,9 +65,10 @@ async def test_slash_terms_shows_only_selected_live_screen(
         assert len(terminals.calls) == closed_calls
 
 
-async def test_picker_handles_sessions_appearing_and_disappearing(tmp_path):
+async def test_picker_handles_sessions_appearing_and_disappearing(
+    app: UrsaTextualApp,
+):
     terminals = Terminals()
-    app = UrsaTextualApp(FakeHITL(tmp_path))
     async with app.run_test() as pilot:
         await app.push_screen(TermsScreen(terminals))
         picker = app.screen.query_one(OptionList)
@@ -73,7 +79,7 @@ async def test_picker_handles_sessions_appearing_and_disappearing(tmp_path):
         await eventually(pilot, lambda: str(pane.content) == "First")
         terminals.screens["second"] = "Second"
         await eventually(pilot, lambda: picker.option_count == 2)
-        assert picker.highlighted_option.id == "first"
+        assert selected(picker).id == "first"
 
         del terminals.screens["first"]
         await eventually(pilot, lambda: str(pane.content) == "Second")
@@ -82,10 +88,11 @@ async def test_picker_handles_sessions_appearing_and_disappearing(tmp_path):
         assert str(pane.content) == "No managed terminal sessions."
 
 
-async def test_live_pane_follows_bottom_until_user_scrolls_up(tmp_path):
+async def test_live_pane_follows_bottom_until_user_scrolls_up(
+    app: UrsaTextualApp,
+):
     rows = "\n".join(f"line {n}" for n in range(60))
     terminals = Terminals(first=rows, second=rows)
-    app = UrsaTextualApp(FakeHITL(tmp_path))
     async with app.run_test(size=(80, 24)) as pilot:
         await app.push_screen(TermsScreen(terminals))
         pane = app.screen.query_one("#terminal-screen", Static)
@@ -130,11 +137,10 @@ async def test_live_pane_follows_bottom_until_user_scrolls_up(tmp_path):
 
 
 async def test_foreground_transcript_updates_and_can_switch_to_live_session(
-    tmp_path,
+    app: UrsaTextualApp,
 ):
     commands = ["$ first\n" + "\n".join(f"row {i}" for i in range(60))]
     terminals = Terminals(live="Live output")
-    app = UrsaTextualApp(FakeHITL(tmp_path))
     async with app.run_test(size=(80, 24)) as pilot:
         await app.push_screen(TermsScreen(terminals, transcript=commands))
         picker = app.screen.query_one(OptionList)
@@ -142,7 +148,7 @@ async def test_foreground_transcript_updates_and_can_switch_to_live_session(
         viewport = app.screen.query_one(
             "#terminal-viewport", ScrollableContainer
         )
-        assert str(picker.highlighted_option.prompt) == "Turn commands"
+        assert str(selected(picker).prompt) == "Turn commands"
         await eventually(
             pilot,
             lambda: str(pane.content) == commands[0]
@@ -170,15 +176,16 @@ async def test_foreground_transcript_updates_and_can_switch_to_live_session(
         assert set(terminals.calls) == {"live"}
 
 
-async def test_requested_session_is_selected_immediately(tmp_path, monkeypatch):
+async def test_requested_session_is_selected_immediately(
+    app: UrsaTextualApp, monkeypatch
+):
     terminals = Terminals(older="Older", newest="Newest")
     monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
-    app = UrsaTextualApp(FakeHITL(tmp_path))
     async with app.run_test() as pilot:
         chat = app.screen
         await app._open_terms("older")
         picker = app.screen.query_one(OptionList)
-        assert picker.highlighted_option.id == "older"
+        assert selected(picker).id == "older"
         pane = app.screen.query_one("#terminal-screen", Static)
         await eventually(pilot, lambda: str(pane.content) == "Older")
         del terminals.screens["older"]
@@ -186,10 +193,9 @@ async def test_requested_session_is_selected_immediately(tmp_path, monkeypatch):
         assert set(terminals.calls) == {"older"}
 
 
-async def test_stale_session_returns_to_chat(tmp_path, monkeypatch):
+async def test_stale_session_returns_to_chat(app: UrsaTextualApp, monkeypatch):
     terminals = Terminals(unrelated="Other")
     monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
-    app = UrsaTextualApp(FakeHITL(tmp_path))
     async with app.run_test() as pilot:
         messages = []
         monkeypatch.setattr(
@@ -202,7 +208,7 @@ async def test_stale_session_returns_to_chat(tmp_path, monkeypatch):
         assert not terminals.calls
 
 
-async def test_slow_read_ends_when_browser_closes(tmp_path):
+async def test_slow_read_ends_when_browser_closes(app: UrsaTextualApp):
     started, stopped = asyncio.Event(), asyncio.Event()
 
     class SlowTerminal(Terminals):
@@ -213,7 +219,6 @@ async def test_slow_read_ends_when_browser_closes(tmp_path):
             finally:
                 stopped.set()
 
-    app = UrsaTextualApp(FakeHITL(tmp_path))
     async with app.run_test() as pilot:
         await app.push_screen(TermsScreen(SlowTerminal(term="")))
         await eventually(pilot, started.is_set)
@@ -221,10 +226,74 @@ async def test_slow_read_ends_when_browser_closes(tmp_path):
         await eventually(pilot, stopped.is_set)
 
 
-async def test_term_card_click_opens_its_session(tmp_path, monkeypatch):
+async def test_browser_recovers_from_a_failed_or_closed_session_read(
+    app: UrsaTextualApp,
+):
+    class Unavailable(Terminals):
+        error: Exception | None = KeyError("closed")
+
+        async def styled_screen(self, term_id):
+            if self.error:
+                raise self.error
+            return await super().styled_screen(term_id)
+
+    terminals = Unavailable(active="recovered")
+    async with app.run_test() as pilot:
+        await app.push_screen(TermsScreen(terminals))
+        pane = app.screen.query_one("#terminal-screen", Static)
+        await eventually(
+            pilot, lambda: str(pane.content) == "Terminal session closed."
+        )
+        terminals.error = RuntimeError("renderer unavailable")
+        await eventually(
+            pilot, lambda: "renderer unavailable" in str(pane.content)
+        )
+        terminals.error = None
+        await eventually(pilot, lambda: str(pane.content) == "recovered")
+
+
+async def test_slow_response_does_not_replace_a_new_selection(
+    app: UrsaTextualApp, monkeypatch
+):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Delayed(Terminals):
+        async def styled_screen(self, term_id):
+            if term_id == "slow":
+                started.set()
+                await release.wait()
+            return await super().styled_screen(term_id)
+
+    terminals = Delayed(fast="new frame", slow="old frame")
+    async with app.run_test() as pilot:
+        screen = TermsScreen(terminals)
+        await app.push_screen(screen)
+        await eventually(pilot, started.is_set)
+        pane = screen.query_one("#terminal-screen", Static)
+        frames = []
+        update = pane.update
+
+        def record(frame):
+            frames.append(str(frame))
+            update(frame)
+
+        monkeypatch.setattr(pane, "update", record)
+        screen.query_one(OptionList).highlighted = 0
+        release.set()
+        await eventually(pilot, lambda: str(pane.content) == "new frame")
+        assert "old frame" not in frames
+
+        await app.push_screen(InformationScreen("Info", "Another screen"))
+        calls = len(terminals.calls)
+        await screen._refresh_screen()
+        assert len(terminals.calls) == calls
+
+
+async def test_term_card_click_opens_its_session(
+    app: UrsaTextualApp, tmp_path, monkeypatch
+):
     terminals = Terminals(aaaa1111="first frame", bbbb2222="newest frame")
     monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
-    app = UrsaTextualApp(FakeHITL(tmp_path))
     async with app.run_test(size=(100, 32)) as pilot:
         turn = Turn("run a terminal", tmp_path)
         await app.query_one("#conversation", VerticalScroll).mount(turn)
@@ -244,18 +313,17 @@ async def test_term_card_click_opens_its_session(tmp_path, monkeypatch):
         screen = await await_screen(pilot, TermsScreen)
         pane = screen.query_one("#terminal-screen", Static)
         await eventually(pilot, lambda: str(pane.content) == "first frame")
-        assert screen.query_one(OptionList).highlighted_option.id == "aaaa1111"
+        assert selected(screen.query_one(OptionList)).id == "aaaa1111"
         assert set(terminals.calls) == {"aaaa1111"}
         await pilot.press("escape")
         assert app.focused is app.query_one(PromptArea)
 
 
 async def test_completed_launches_open_a_shared_transcript(
-    tmp_path, monkeypatch
+    app: UrsaTextualApp, tmp_path, monkeypatch
 ):
     terminals = Terminals(aaaa1111="other live session")
     monkeypatch.setattr("ursa.tools.terminal.term_manager", terminals)
-    app = UrsaTextualApp(FakeHITL(tmp_path))
     async with app.run_test(size=(100, 32)) as pilot:
         turn = Turn("simulate the pendulum", tmp_path)
         await app.query_one("#conversation", VerticalScroll).mount(turn)

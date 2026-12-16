@@ -9,13 +9,14 @@ from dataclasses import dataclass, replace
 from itertools import islice
 from math import ceil
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import Literal, Protocol
 
 import yaml
 from pydantic import SecretStr, ValidationError
 from rich.cells import cell_len, chop_cells
 from rich.text import Text
 from textual import events, on
+from textual.actions import SkipAction
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import (
@@ -61,9 +62,6 @@ from ursa.util.inference_providers import (
     sort_provider_models,
     supported_model_providers,
 )
-
-if TYPE_CHECKING:
-    from ursa.tools.terminal.manager import TermManager
 
 
 class PromptArea(TextArea):
@@ -194,8 +192,7 @@ class PromptArea(TextArea):
 
     def action_clear_prompt(self) -> None:
         if getattr(self.app, "_agent_running", False):
-            self.app.action_cancel_agent()
-            return
+            raise SkipAction  # Let the app's Ctrl+C binding handle an active turn.
         self._remember(self.text)
         self._history_index = len(self.prompt_history)
         self.load_text("")
@@ -1260,6 +1257,12 @@ class InformationScreen(ModalScreen[None]):
         self._scroll_view().action_page_down()
 
 
+class _TerminalScreens(Protocol):
+    def ids(self) -> tuple[str, ...]: ...
+
+    async def styled_screen(self, term_id: str) -> str: ...
+
+
 class TermsScreen(ModalScreen[None]):
     """Live, read-only view of the selected terminal."""
 
@@ -1268,7 +1271,7 @@ class TermsScreen(ModalScreen[None]):
 
     def __init__(
         self,
-        manager: "TermManager",
+        manager: _TerminalScreens,
         initial_id: str | None = None,
         *,
         transcript: list[str] | None = None,
@@ -1280,7 +1283,6 @@ class TermsScreen(ModalScreen[None]):
         self._initial_id = initial_id or (
             self._TRANSCRIPT_ID if transcript is not None else None
         )
-        self._ids: tuple[str, ...] = ()
         self._displayed_id: str | None = None
 
     def compose(self) -> ComposeResult:
@@ -1317,7 +1319,7 @@ class TermsScreen(ModalScreen[None]):
             self.notify(f"Terminal {preferred} is closed.")
             self.dismiss()
             return None
-        if ids != self._ids:
+        if ids != tuple(option.id for option in picker.options):
             picker.clear_options().add_options(
                 Option(
                     "Turn commands" if id_ == self._TRANSCRIPT_ID else id_,
@@ -1329,7 +1331,6 @@ class TermsScreen(ModalScreen[None]):
                 picker.highlighted = (
                     ids.index(preferred) if preferred in ids else len(ids) - 1
                 )
-            self._ids = ids
         return picker.highlighted_option
 
     async def _refresh_screen(self) -> None:

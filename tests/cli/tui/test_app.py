@@ -421,23 +421,24 @@ async def test_ctrl_c_reports_that_running_agent_cannot_be_cancelled(
         await app.workers.wait_for_complete()
         assert await eventually(pilot, lambda: not prompt.disabled)
         assert not app._agent_running
+        app.action_cancel_agent()
+        assert len(notifications) == 1
 
 
 async def test_active_turn_allows_commands_but_blocks_models_and_prompts(
-    tmp_path, monkeypatch
+    app: UrsaTextualApp, monkeypatch
 ):
-    hitl = FakeHITL(tmp_path)
+    calls = []
     started = asyncio.Event()
     release = asyncio.Event()
 
     async def run_agent(name, prompt, callbacks=None):
-        hitl.calls.append((name, prompt))
+        calls.append((name, prompt))
         started.set()
         await release.wait()
         return "Finished"
 
-    hitl.run_agent = run_agent
-    app = UrsaTextualApp(hitl)
+    monkeypatch.setattr(app.hitl, "run_agent", run_agent)
     notifications = []
     monkeypatch.setattr(
         app,
@@ -476,7 +477,7 @@ async def test_active_turn_allows_commands_but_blocks_models_and_prompts(
 
         await pilot.press("n", "e", "x", "t", "enter")
         await pilot.pause()
-        assert hitl.calls == [("chat", "wait")]
+        assert calls == [("chat", "wait")]
         assert prompt.text == "next"
         assert "another prompt" in notifications[-1][0]
 
@@ -518,7 +519,10 @@ async def test_clear_conversation_is_refused_during_active_turn(
         assert "not allowed" in notifications[0][0]
         assert "Ctrl+D" in notifications[0][0]
         release.set()
-        await pilot.pause()
+        await app.workers.wait_for_complete()
+        await pilot.press("ctrl+l")
+        await eventually(pilot, lambda: not app.query(Turn))
+        assert app.query_one(WelcomeBanner).is_mounted
 
 
 async def test_quitting_waits_for_active_agent_then_exits(

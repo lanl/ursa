@@ -573,8 +573,11 @@ class UrsaTextualApp(App[None]):
                     else None
                 ),
             ),
-            callback=lambda _: self.query_one(PromptArea).focus(),
+            callback=self._focus_prompt,
         )
+
+    def _focus_prompt(self, _result: None) -> None:
+        self.query_one(PromptArea).focus()
 
     @on(TermCard.ViewRequested)
     async def open_card_terminal(self, event: TermCard.ViewRequested) -> None:
@@ -585,14 +588,11 @@ class UrsaTextualApp(App[None]):
     ) -> None:
         from ursa.tools.terminal import term_manager
 
-        def focus_prompt(_: None) -> None:
-            self.query_one(PromptArea).focus()
-
         await self.push_screen(
             TermsScreen(
                 term_manager, initial_id=term_id, transcript=transcript
             ),
-            callback=focus_prompt,
+            callback=self._focus_prompt,
         )
 
     async def _show_agents(self) -> None:
@@ -610,7 +610,7 @@ class UrsaTextualApp(App[None]):
             return
         await self.push_screen(
             AgentsScreen(details, self.hitl),
-            callback=lambda _: self.query_one(PromptArea).focus(),
+            callback=self._focus_prompt,
         )
 
     def _resolved_config_yaml(self) -> str:
