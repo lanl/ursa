@@ -19,8 +19,6 @@ import httpx
 import pytest
 from aiohttp import web
 
-pytest.importorskip("harbor")
-
 from ursa.integrations.harbor import UrsaHarborAgent, network_proxy
 from ursa.integrations.harbor.network_proxy import (
     HostProxy,
@@ -131,6 +129,31 @@ async def test_requests_forward_streamed_body_and_errors(tmp_path):
             "http://"
         )
         assert response.json()["messages"][0]["content"] == "hello"
+
+
+async def test_client_can_wait_for_continue_before_uploading(tmp_path):
+    async def echo(request):
+        return web.Response(body=await request.read())
+
+    async with upstream(echo) as origin, proxy(tmp_path) as url:
+        reader, writer = await asyncio.open_connection(*destination(url))
+        try:
+            async with asyncio.timeout(5):
+                writer.write(
+                    f"POST {origin}/upload HTTP/1.1\r\nHost: localhost\r\n"
+                    "Expect: 100-continue\r\nContent-Length: 4\r\n\r\n".encode()
+                )
+                await writer.drain()
+                interim = await reader.readuntil(b"\r\n\r\n")
+                assert interim.split()[1] == b"100"
+                writer.write(b"data")
+                await writer.drain()
+                response = await reader.readuntil(b"\r\n\r\n")
+                assert response.split()[1] == b"200"
+                assert await reader.readexactly(4) == b"data"
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
 
 async def test_sse_is_delivered_before_upstream_finishes(tmp_path):
@@ -344,16 +367,12 @@ async def test_forwarding_does_not_add_cookies_or_content_negotiation(tmp_path):
 async def test_shutdown_aborts_output_when_client_stops_reading(
     tmp_path, stop_bridge
 ):
-    streaming = asyncio.Event()
-
     async def large_response(request):
         response = web.StreamResponse()
         await response.prepare(request)
         try:
-            for i in range(2000):
+            for _ in range(2000):
                 await response.write(b"x" * 65536)
-                if i == 20:
-                    streaming.set()
         except ConnectionError:
             pass
         return response
@@ -377,7 +396,9 @@ async def test_shutdown_aborts_output_when_client_stops_reading(
                 f"GET {origin}/ HTTP/1.1\r\nHost: localhost\r\n\r\n".encode()
             )
             await writer.drain()
-            await asyncio.wait_for(streaming.wait(), 3)
+            # Observe the response at the client. The upstream can block
+            # after different amounts of data depending on OS buffer sizes.
+            assert b"x" in await asyncio.wait_for(reader.readexactly(1024), 3)
             # Fill the peer's receive buffer, as well as StreamReader's buffer.
             await asyncio.sleep(0.1)
             await asyncio.wait_for(
@@ -776,8 +797,11 @@ async def test_build_loopback_services_bypass_socks(monkeypatch):
     assert os.environ["NO_PROXY"] == "*"
 
 
+@pytest.mark.parametrize(
+    "machine, architecture", [("x86_64", "x86_64"), ("arm64", "aarch64")]
+)
 async def test_ursa_host_download_and_wheel_build_use_socks(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, machine, architecture
 ):
     from ursa.integrations import harbor
 
@@ -788,7 +812,7 @@ async def test_ursa_host_download_and_wheel_build_use_socks(
         member.size = len(content)
         bundle.addfile(member, io.BytesIO(content))
     data = gzip.compress(archive.getvalue())
-    name = "uv-x86_64-unknown-linux-musl.tar.gz"
+    name = f"uv-{architecture}-unknown-linux-musl.tar.gz"
     checksum = f"{hashlib.sha256(data).hexdigest()}  {name}\n".encode()
     requests = []
 
@@ -822,7 +846,7 @@ async def test_ursa_host_download_and_wheel_build_use_socks(
         binary = tmp_path / "downloaded-uv"
         await asyncio.to_thread(
             UrsaHarborAgent._stage_uv_binary,
-            "x86_64",
+            machine,
             binary,
             env,
         )
@@ -1067,3 +1091,44 @@ async def test_socks_reset_during_negotiation_returns_502(
         finally:
             writer.close()
             await writer.wait_closed()
+
+
+async def test_runtime_launches_and_retires_local_model_forward(
+    tmp_path, monkeypatch
+):
+    from harbor.models.task.config import NetworkMode
+
+    from tests.integrations.harbor.helpers import _environment
+
+    async def echo(request):
+        return web.Response(text=request.path_qs)
+
+    env = _environment(
+        tmp_path,
+        network_mode=NetworkMode.ALLOWLIST,
+        allowed_hosts=("127.0.0.1",),
+        upstream_proxy="",
+    )
+    # Substitute the bind path in the runtime's command. The bridge itself
+    # runs in a child process and announces its own dynamically assigned port.
+    runtime = Path(env._runtime_path)
+    runtime.write_text(r"""#!/bin/bash
+set -eu
+command="${@: -1}"
+exec sh -c "${command//\/run\/ursa-proxy/$PROXY_MOUNT}"
+""")
+    runtime.chmod(0o755)
+    async with upstream(echo) as origin:
+        try:
+            await env._prepare_network_proxy(env.network_policy)
+            monkeypatch.setenv("PROXY_MOUNT", env._proxy_temp.name)
+            await env._start_proxy_bridge()
+            model = await env._forward_model_url(origin + "/v1/models?limit=1")
+            assert destination(model) != destination(origin)
+            async with httpx.AsyncClient(trust_env=False) as client:
+                response = await client.get(model)
+                assert response.text == "/v1/models?limit=1"
+        finally:
+            await env.stop(delete=True)
+        with pytest.raises(OSError):
+            await asyncio.open_connection(*destination(model))

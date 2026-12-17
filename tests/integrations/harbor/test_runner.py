@@ -1,16 +1,20 @@
+import asyncio
 import base64
 import json
 import shlex
 import sqlite3
+import subprocess
+import sys
+from dataclasses import dataclass
+from importlib.metadata import version
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 from unittest.mock import AsyncMock
 
 import pytest
-
-pytest.importorskip("harbor")
 from harbor.models.agent.context import AgentContext
+from harbor.models.task.config import MCPServerConfig
 from langchain_core.language_models.fake_chat_models import (
     FakeMessagesListChatModel,
 )
@@ -22,6 +26,7 @@ from langchain_core.runnables import (
 from langchain_core.tools import tool
 from langgraph.checkpoint.base import empty_checkpoint
 from packaging.requirements import Requirement
+from typer.testing import CliRunner
 
 from ursa.agents import BaseAgent
 from ursa.cli import agent_management
@@ -29,6 +34,7 @@ from ursa.integrations import harbor as harbor_integration
 from ursa.integrations.harbor import (
     UrsaHarborAgent,
     _jsonl_token_usage,
+    make_harbor_agent,
 )
 from ursa.integrations.harbor.network_proxy import SocksProxy
 from ursa.integrations.harbor.runner import _run as _runner_run
@@ -36,10 +42,16 @@ from ursa.util import Checkpointer
 from ursa.util.events import AgentEvents
 
 
+@dataclass
+class Artifact:
+    path: Path
+    content: bytes
+
+
 @tool
-async def runner_echo(text: str) -> dict[str, str]:
-    """Echo text through the runner's tool lifecycle."""
-    return {"echo": text}
+async def runner_artifact(name: str) -> Artifact:
+    """Return a binary artifact through the runner's tool lifecycle."""
+    return Artifact(Path(name), b"result")
 
 
 class HarborLifecycleAgent(BaseAgent):
@@ -84,8 +96,8 @@ class HarborLifecycleAgent(BaseAgent):
                 for message in _inputs.get("messages", [])
             ):
                 raise RuntimeError("agent failed after chat")
-            echoed = await runner_echo.ainvoke(
-                {"text": "needle"}, config=config
+            artifact = await runner_artifact.ainvoke(
+                "report.txt", config=config
             )
             await self.checkpointer.conn.execute(
                 "CREATE TABLE runner_probe (value TEXT)"
@@ -93,7 +105,7 @@ class HarborLifecycleAgent(BaseAgent):
             await self.checkpointer.conn.execute(
                 "INSERT INTO runner_probe VALUES ('persisted')"
             )
-            return {"answer": answer.content, "tool": echoed}
+            return {"answer": answer.content, "tool": artifact}
 
         return (
             await RunnableLambda(lifecycle)
@@ -396,16 +408,18 @@ def test_install_spec_validates_local_sources(tmp_path):
             )
 
 
+@pytest.mark.parametrize("multi_step", [False, True])
 def test_handoff_imports_checkpoint_as_local_named_agent(
-    tmp_path, monkeypatch, cli
+    tmp_path, monkeypatch, cli, multi_step
 ):
     cache, trial = tmp_path / "cache", tmp_path / "install pytorch__abc123"
     monkeypatch.setattr(agent_management, "URSA_CACHE_DIR", cache)
     (cache / "science").mkdir(parents=True)
     source = _checkpoint(trial)
-    (trial / "result.json").write_text(
-        json.dumps({"agent_result": {"metadata": {"group": "science"}}})
-    )
+    result = {"agent_result": {"metadata": {"group": "science"}}}
+    if multi_step:
+        result = {"step_results": [result, result]}
+    (trial / "result.json").write_text(json.dumps(result))
     assert UrsaHarborAgent.handoff(trial, tmp_path / "workspace") == [
         "ursa",
         "--name",
@@ -462,14 +476,14 @@ def _lifecycle_agent(tmp_path):
         _native_config_file(tmp_path / "ursa.yaml"),
     )
     workspace.mkdir()
-    agent = UrsaHarborAgent(
+    bound = make_harbor_agent(HarborLifecycleAgent, config)
+    agent = bound(
         logs_dir=logs,
         environment_logs_dir=logs,
         model_name="openai/gpt-4.1-nano",
-        config=config,
-        agent_import_path=f"{__name__}:HarborLifecycleAgent",
     )
-    agent._remote_config_file, agent._workspace = str(config), str(workspace)
+    agent._remote_config_file = str(agent.config_source)
+    agent._workspace = str(workspace)
     return agent, logs, workspace
 
 
@@ -528,11 +542,22 @@ async def test_adapter_runner_preserves_usage(
         assert not result.exists()
         return
     assert context.metadata["group"] == "default"
+    assert agent.to_agent_info().version == version("ursa-ai")
     assert (
         result.read_text() == "runner answer"
         and "Inspecting the workspace" in (logs / "ursa.log").read_text()
     )
     records = _records(logs / "ursa.jsonl")
+    tool_events = {
+        record["event"]: record
+        for record in records
+        if record["type"] == "tool"
+    }
+    assert tool_events["start"]["input"] == {"raw_input": "report.txt"}
+    assert tool_events["end"]["output"] == {
+        "path": "report.txt",
+        "content": "result",
+    }
     events = {(record["type"], record["event"]) for record in records}
     assert {
         ("chain", "start"),
@@ -590,3 +615,157 @@ def test_jsonl_token_usage_ignores_invalid_records(tmp_path):
         + '{"type":"chat","event":"end","usage":{"input_tokens":9007199254740993}}\n'
     )
     assert _jsonl_token_usage(path) == (9007199254740993, None, None)
+
+
+def test_git_install_stages_local_edits_and_omits_private_files(tmp_path):
+    from ursa.integrations.harbor.agent_layers import _ursa_install_key
+
+    repo = tmp_path / "source"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "pyproject.toml").write_text('[project]\nname = "ursa-ai"\n')
+    (repo / "deleted.py").touch()
+    (repo / ".gitignore").write_text("*.log\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    (repo / "deleted.py").unlink()
+    source = repo / "src" / "local.py"
+    source.parent.mkdir()
+    source.write_text("local change")
+    agent = UrsaHarborAgent(
+        logs_dir=tmp_path,
+        ursa_install_spec=f"ursa-ai @ {repo.as_uri()}",
+        extra_packages='["scipy>=1.15,<2", "pandas"]',
+    )
+    assert agent.extra_packages == ("scipy>=1.15,<2", "pandas")
+    key = _ursa_install_key(agent)
+    (repo / ".env").write_text("API_KEY=private")
+    (repo / "debug.log").write_text("ignored")
+    assert _ursa_install_key(agent) == key
+
+    staged = tmp_path / "upload"
+    agent._stage_source(repo, staged)
+    assert (staged / "src/local.py").read_text() == source.read_text()
+    assert not (staged / ".env").exists()
+    assert not (staged / "debug.log").exists()
+    source.write_text("another edit")
+    assert _ursa_install_key(agent) != key
+
+
+def _run_cli(tmp_path, agent_path, config):
+    payload = {
+        "agent_import_path": agent_path,
+        "config_file": str(config),
+        "workspace": str(tmp_path / "workspace"),
+        "log_dir": str(tmp_path / "logs"),
+        "instruction": "Summarize the results",
+        "use_web": False,
+    }
+    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+    return CliRunner().invoke(harbor_integration.app, ["runner", encoded])
+
+
+def test_runner_cli_checkpoints_both_workflow_roles(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    server = Path(__file__).parents[2] / "tools" / "dummy_mcp_server.py"
+    agent = UrsaHarborAgent(
+        logs_dir=tmp_path / "logs",
+        config={
+            "thread_id": "trial",
+            "llm_model": {"model": "openai:gpt-4.1-nano"},
+            "agent_config": {"plan": {"max_reflection_steps": 0}},
+        },
+        mcp_servers=[
+            MCPServerConfig(
+                name="demo",
+                transport="stdio",
+                command=sys.executable,
+                args=[str(server)],
+            )
+        ],
+    )
+    native, _ = agent._materialize_native_config(use_web=False)
+    assert native["mcp_servers"]["demo"]["args"] == [str(server)]
+    config = tmp_path / "ursa.json"
+    config.write_text(json.dumps(native))
+    result = _run_cli(
+        tmp_path, "ursa.workflows:PlanningExecutorWorkflow", config
+    )
+    if result.exception:
+        raise result.exception
+    logs = tmp_path / "logs"
+    assert (logs / "ursa_result.out").read_text() == "ok"
+    with sqlite3.connect(logs / "db/checkpointer.db") as db:
+        threads = db.execute("SELECT DISTINCT thread_id FROM checkpoints")
+        assert {thread for (thread,) in threads} == {
+            "trial-planner",
+            "trial-executor",
+        }
+
+
+def test_runner_cli_keeps_failure_in_trial_log(tmp_path):
+    result = _run_cli(
+        tmp_path,
+        f"{__name__}:SetupFailingAgent",
+        _native_config_file(tmp_path / "ursa.yaml"),
+    )
+    assert result.exit_code != 0
+    assert "agent setup failed" in (tmp_path / "logs/ursa.log").read_text()
+
+
+async def test_cancelled_trial_retains_partial_usage(tmp_path, monkeypatch):
+    agent, logs, _ = _lifecycle_agent(tmp_path)
+    logs.mkdir(exist_ok=True)
+    started = asyncio.Event()
+
+    async def run(environment, **kwargs):
+        (logs / "ursa.jsonl").write_text(
+            json.dumps({
+                "type": "chat",
+                "event": "end",
+                "usage": {"input_tokens": 23, "output_tokens": 8},
+            })
+        )
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(agent, "exec_as_agent", run)
+    context = AgentContext()
+    trial = asyncio.create_task(agent.run("solve", object(), context))
+    await asyncio.wait_for(started.wait(), timeout=10)
+    trial.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await trial
+    assert (context.n_input_tokens, context.n_output_tokens) == (23, 8)
+
+
+@pytest.mark.parametrize("from_git", [True, False])
+def test_installed_agent_reproduces_host_package_version(
+    tmp_path, monkeypatch, from_git
+):
+    # A wheel installation has distribution metadata and no source checkout.
+    site = tmp_path / "site-packages"
+    info = site / "ursa_ai-1.2.3.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Name: ursa-ai\nVersion: 1.2.3\n")
+    monkeypatch.syspath_prepend(str(site))
+    monkeypatch.setattr(
+        harbor_integration,
+        "__file__",
+        str(site / "ursa/integrations/harbor/__init__.py"),
+    )
+    expected = "ursa-ai==1.2.3"
+    if from_git:
+        url = "https://example.org/research/ursa.git"
+        revision = "a" * 40
+        (info / "direct_url.json").write_text(
+            json.dumps({
+                "url": url,
+                "vcs_info": {
+                    "vcs": "git",
+                    "requested_revision": "main",
+                    "commit_id": revision,
+                },
+            })
+        )
+        expected = f"ursa-ai @ git+{url}@{revision}"
+    agent = UrsaHarborAgent(logs_dir=tmp_path)
+    assert agent.ursa_install_spec == Requirement(expected)

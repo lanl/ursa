@@ -5,22 +5,18 @@ from unittest.mock import AsyncMock
 
 import pytest
 import yaml
+from harbor.models.task.config import NetworkMode
+from harbor.models.task.task import Task
 from typer.testing import CliRunner
 
-try:
-    from harbor.models.task.config import NetworkMode
-    from harbor.models.task.task import Task
-
-    from ursa.integrations import harbor as harbor_integration
-    from ursa.integrations.harbor.singularity import (
-        DockerfileSingularityEnvironment,
-    )
-    from ursa.integrations.harbor.validation import (
-        _task_environments,
-        prebuild_harbor_task,
-    )
-except ImportError:
-    pytest.skip("Harbor extra is not installed", allow_module_level=True)
+from ursa.integrations import harbor as harbor_integration
+from ursa.integrations.harbor.singularity import (
+    DockerfileSingularityEnvironment,
+)
+from ursa.integrations.harbor.validation import (
+    _task_environments,
+    prebuild_harbor_task,
+)
 
 runner = CliRunner()
 
@@ -93,6 +89,28 @@ def test_harbor_network_phases_keep_environment_as_setup_baseline(tmp_path):
         policy.network_mode for policy in environment._phase_network_policies
     ] == [NetworkMode.NO_NETWORK, NetworkMode.NO_NETWORK]
     assert environment.capabilities.dynamic_network_policy
+
+
+def test_step_verifiers_use_local_or_shared_test_images(tmp_path):
+    task = _task(
+        tmp_path,
+        _TASK_TOML
+        + '\n[[steps]]\nname = "prepare"\n[[steps]]\nname = "score"\n',
+    )
+    for step in ("prepare", "score"):
+        directory = task / "steps" / step
+        directory.mkdir(parents=True)
+        (directory / "instruction.md").write_text(step)
+    local = task / "steps/score/tests"
+    local.mkdir()
+    (local / "Dockerfile").write_text("FROM alpine\n")
+
+    environments = _task_environments(Task(task), purpose="prebuild")
+    assert {env.environment_dir for env in environments} == {
+        task / "environment",
+        task / "tests",
+        local,
+    }
 
 
 async def test_prebuild_harbor_task_builds_agent_and_verifier_sifs(
@@ -342,3 +360,33 @@ async def test_prebuild_rejects_runtime_options_before_building(
             _task(tmp_path), agents=["ursa"], agent_kwargs={"config": {}}
         )
     build.assert_not_awaited()
+
+
+def test_prebuild_continues_after_failure_and_deduplicates_inputs(
+    tmp_path, monkeypatch
+):
+    failed = _task(tmp_path / "a")
+    ready = _task(tmp_path / "b")
+
+    async def build(self, force_build=False):
+        if self.environment_dir.parent == failed:
+            raise RuntimeError("registry unavailable")
+        return [tmp_path / "built.sif"]
+
+    monkeypatch.setattr(DockerfileSingularityEnvironment, "build_sifs", build)
+    result = runner.invoke(
+        harbor_integration.app,
+        [
+            "prebuild",
+            str(tmp_path),
+            str(ready / "environment/Dockerfile"),
+            str(ready / "task.toml"),
+        ],
+    )
+
+    assert result.exit_code == 1
+    assert (
+        str(failed) in result.stderr and "registry unavailable" in result.stderr
+    )
+    assert result.stdout.count(str(ready)) == 1
+    assert str(tmp_path / "built.sif") in result.stdout

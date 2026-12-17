@@ -1,7 +1,5 @@
 """Verify offline staging without depending on external download sites."""
 
-from tests.conftest import extraskip
-
 import hashlib
 import json
 import threading
@@ -9,9 +7,9 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from typer.testing import CliRunner
 
-extraskip("harbor")
-
+from ursa.integrations.harbor import app
 from ursa.integrations.harbor.downloads import prefetch
 
 
@@ -40,6 +38,15 @@ def test_http_mirror_and_disconnected_cache(tmp_path):
     config = manifest(tmp_path)
     destination = tmp_path / "staged"
     try:
+        # A private mirror path may contain a token. Report the HTTP status
+        # without exposing the mirror URL in the CLI or retained job logs.
+        with pytest.raises(RuntimeError, match="HTTP 404") as error:
+            prefetch(
+                config,
+                destination,
+                mirror=f"http://127.0.0.1:{server.server_port}/private-token",
+            )
+        assert "private-token" not in str(error.value)
         files = prefetch(
             config, destination, mirror=f"http://127.0.0.1:{server.server_port}"
         )
@@ -85,3 +92,25 @@ def test_reject_symlink_escape(tmp_path):
     (destination / "docs").symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError, match="Invalid download"):
         prefetch(manifest(tmp_path), destination)
+
+
+def test_prefetch_cli_stages_files_for_offline_use(tmp_path):
+    mirror = tmp_path / "mirror"
+    mirror.mkdir()
+    destination = tmp_path / "staged"
+    command = [
+        "prefetch",
+        str(manifest(tmp_path)),
+        "--directory",
+        str(destination),
+    ]
+    runner = CliRunner()
+    mirror_args = ["--mirror", str(mirror)]
+    assert runner.invoke(app, [*command, "--offline"]).exit_code == 1
+
+    (mirror / "docs").mkdir()
+    (mirror / "docs/manual.pdf").write_bytes(b"verified manual")
+    result = runner.invoke(app, [*command, *mirror_args])
+    assert result.exit_code == 0
+    assert str(destination / "docs/manual.pdf") in result.stdout
+    assert runner.invoke(app, [*command, "--offline"]).exit_code == 0

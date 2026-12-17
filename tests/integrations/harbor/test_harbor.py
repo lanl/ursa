@@ -10,8 +10,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
-
-pytest.importorskip("harbor")
 from filelock import FileLock
 from harbor.models.task.config import (
     EnvironmentConfig,
@@ -85,7 +83,7 @@ def ursa_wheel(tmp_path_factory, worker_id):
                     "--wheel",
                     "--out-dir",
                     str(build),
-                    str(Path(__file__).resolve().parents[2]),
+                    str(Path(__file__).resolve().parents[3]),
                 ],
                 capture_output=True,
                 text=True,

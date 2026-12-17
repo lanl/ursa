@@ -452,7 +452,7 @@ adapter rejects unresolved workdirs before launch.
 To verify the integrated lifecycle with an existing Python-enabled SIF, run:
 
 ```bash
-setpriv --no-new-privs uv run python tests/integrations/harbor_socket_proxy_smoke.py \
+setpriv --no-new-privs uv run python tests/integrations/harbor/socket_proxy_smoke.py \
   --image /path/to/agent.sif
 ```
 

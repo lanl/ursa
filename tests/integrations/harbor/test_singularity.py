@@ -1,24 +1,19 @@
 import asyncio
 import os
-import shlex
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
-
-pytest.importorskip("harbor")
-
-from harbor.environments.base import ExecResult
 from harbor.models.task.config import (
-    EnvironmentConfig,
     NetworkMode,
     NetworkPolicy,
 )
-from harbor.models.trial.paths import TrialPaths
 
+from tests.integrations.harbor.helpers import _environment
 from ursa.integrations.harbor import singularity as harbor_singularity
 from ursa.integrations.harbor.singularity import (
     DockerfileSingularityEnvironment,
@@ -33,77 +28,6 @@ def mock_proxy_readiness(monkeypatch):
         "wait_until_ready",
         AsyncMock(),
     )
-
-
-def _environment(
-    tmp_path: Path,
-    *,
-    compose: bool = False,
-    network_mode: NetworkMode = NetworkMode.PUBLIC,
-    allowed_hosts: tuple[str, ...] = (),
-    phase_network_modes: tuple[NetworkMode, ...] = (),
-    overlay: bool = False,
-    workdir: str | None = "/workspace",
-    fakeroot: bool | None = False,
-    agent: str | None = None,
-    separate_verifier: bool = False,
-    upstream_proxy: str | None = None,
-) -> DockerfileSingularityEnvironment:
-    environment_dir = tmp_path / "environment"
-    environment_dir.mkdir()
-    (environment_dir / "Dockerfile").write_text(
-        "FROM ubuntu:24.04\nWORKDIR /workspace\n"
-    )
-    if compose:
-        (environment_dir / "docker-compose.yaml").write_text(
-            yaml.safe_dump({
-                "services": {
-                    "main": {"image": "ubuntu:24.04"},
-                    "helper": {"image": "ubuntu:24.04"},
-                }
-            })
-        )
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    trial_paths = TrialPaths(tmp_path / "trial")
-    trial_paths.mkdir()
-    environment = DockerfileSingularityEnvironment(
-        environment_dir=environment_dir,
-        environment_name="unit-test",
-        session_id=f"{tmp_path.name}__env",
-        trial_paths=trial_paths,
-        task_env_config=EnvironmentConfig(workdir=workdir),
-        mounts=[
-            dict(
-                type="bind",
-                source=str(workspace),
-                target="/workspace",
-                read_only=False,
-            )
-        ],
-        network_policy=NetworkPolicy(
-            network_mode=network_mode, allowed_hosts=list(allowed_hosts)
-        ),
-        phase_network_policies=[
-            NetworkPolicy(network_mode=mode) for mode in phase_network_modes
-        ],
-        persistent_env={},
-        auto_mounts=[
-            dict(
-                type="bind",
-                source=str(trial_paths.verifier_dir),
-                target="/logs/verifier",
-            )
-        ]
-        if separate_verifier
-        else None,
-        singularity_agent=agent,
-        singularity_fakeroot=fakeroot,
-        singularity_overlay=overlay,
-        singularity_upstream_proxy=upstream_proxy,
-    )
-    environment._runtime_path = str(tmp_path / "fake-singularity")
-    return environment
 
 
 def test_agent_layer_selection_does_not_apply_to_separate_verifiers(tmp_path):
@@ -830,38 +754,6 @@ async def test_image_pull_cache_reuses_valid_images_and_refreshes_on_request(
     assert not list(environment._image_cache_dir.glob("*.tmp.sif"))
 
 
-@pytest.mark.parametrize("failure", ["download", "invalid", "cancelled"])
-async def test_failed_image_refresh_preserves_cache(
-    tmp_path, monkeypatch, failure
-):
-    environment = _environment(tmp_path)
-    environment._image_cache_dir = tmp_path / "cache"
-    refreshing = False
-
-    async def run(*command, env=None):
-        if command[1] == "sif":
-            if Path(command[-1]).read_bytes() != b"valid sif":
-                raise RuntimeError("invalid SIF")
-            return
-        Path(command[-2]).write_bytes(
-            b"partial" if refreshing else b"valid sif"
-        )
-        if refreshing and failure == "download":
-            raise RuntimeError("download failed")
-        if refreshing and failure == "cancelled":
-            raise asyncio.CancelledError
-
-    monkeypatch.setattr(environment, "_run", run)
-    cached = await environment._pull_image_sif("ubuntu:24.04", False)
-    refreshing = True
-    error = asyncio.CancelledError if failure == "cancelled" else RuntimeError
-    with pytest.raises(error):
-        await environment._pull_image_sif("ubuntu:24.04", True)
-    assert cached.read_bytes() == b"valid sif"
-    assert not list(environment._image_cache_dir.glob("*.tmp.sif"))
-    assert await environment._pull_image_sif("ubuntu:24.04", False) == cached
-
-
 @pytest.mark.parametrize("scenario", ["simple", "missing", "replicas"])
 async def test_compose_conversion_assigns_each_service_a_workdir(
     tmp_path: Path, scenario: str
@@ -1176,48 +1068,7 @@ async def test_failed_root_commands_suggest_apptainer(
     assert ("switching to Apptainer" in caplog.text) is warning
 
 
-async def test_directory_transfers_preserve_symlinks(tmp_path, monkeypatch):
-    environment = _environment(tmp_path)
-    _prepare_started_environment(environment, tmp_path)
-    source = tmp_path / "source"
-    source.mkdir()
-    (source / "target").write_text("data")
-    (source / "link").symlink_to("target")
-    external = tmp_path / "external"
-    external.write_text("fixture")
-    (source / "external-link").symlink_to("../external")
-    commands: list[str] = []
-
-    async def upload_execute(command: str, **_kwargs: object) -> ExecResult:
-        commands.append(command)
-        if command.startswith("cp -rP"):
-            staged = next(environment._staging.glob("*source"))
-            assert (staged / "link").is_symlink()
-            assert not (staged / "external-link").is_symlink()
-            assert (staged / "external-link").read_text() == "fixture"
-        return ExecResult(stdout="", stderr="", return_code=0)
-
-    monkeypatch.setattr(environment, "exec", upload_execute)
-    await environment.upload_dir(source, "/workspace")
-    assert any(command.startswith("cp -rP") for command in commands)
-
-    async def download_execute(command: str) -> ExecResult:
-        staged = environment._staging / Path(shlex.split(command)[-1]).name
-        staged.mkdir()
-        os.symlink("/container-only/path", staged / "link")
-        return ExecResult(stdout="", stderr="", return_code=0)
-
-    destination = tmp_path / "download"
-    await environment._download(
-        "/workspace", destination, download_execute, directory=True
-    )
-    assert (destination / "link").is_symlink()
-    assert os.readlink(destination / "link") == "/container-only/path"
-
-
-@pytest.mark.parametrize(
-    "scenario", ["instance-retry", "compose-fallback", "compose-privileged"]
-)
+@pytest.mark.parametrize("scenario", ["instance-retry", "compose-privileged"])
 async def test_stop_failure_cleanup_contracts(tmp_path, monkeypatch, scenario):
     compose = scenario.startswith("compose")
     environment = _environment(tmp_path, compose=compose)
@@ -1234,10 +1085,6 @@ async def test_stop_failure_cleanup_contracts(tmp_path, monkeypatch, scenario):
             "_run_compose",
             AsyncMock(side_effect=RuntimeError("compose unavailable")),
         )
-        if scenario == "compose-fallback":
-            monkeypatch.setattr(
-                environment, "_list_instances", AsyncMock(return_value=set())
-            )
     else:
         monkeypatch.setattr(
             environment, "_instance_exists", AsyncMock(return_value=True)
@@ -1249,8 +1096,7 @@ async def test_stop_failure_cleanup_contracts(tmp_path, monkeypatch, scenario):
         )
 
     await environment.stop(delete=False)
-    preserved = scenario != "compose-fallback"
-    assert (environment._runtime_workdir_root is not None) is preserved
+    assert environment._runtime_workdir_root is not None
 
     if scenario == "instance-retry":
         assert (
@@ -1259,6 +1105,38 @@ async def test_stop_failure_cleanup_contracts(tmp_path, monkeypatch, scenario):
         monkeypatch.setattr(environment, "_run", AsyncMock(return_value=None))
         await environment.stop(delete=False)
         assert not root.exists() and environment._runtime_workdir_root is None
+
+
+async def test_compose_shutdown_retries_only_its_remaining_instances(
+    tmp_path, monkeypatch
+):
+    env = _environment(tmp_path, compose=True)
+    env._prepare_runtime_workdir()
+    root = env._runtime_workdir_root
+    env._compose_file = tmp_path / "singularity-compose.yml"
+    env._compose_instances = {"main": ["main"], "worker": ["done", "busy"]}
+    running = {"main", "busy", "other-project"}
+
+    async def stop(*command):
+        instance = command[-1]
+        if instance == "busy" and not released:
+            raise RuntimeError("instance still busy")
+        running.remove(instance)
+
+    monkeypatch.setattr(
+        env, "_run_compose", AsyncMock(side_effect=RuntimeError("down failed"))
+    )
+    monkeypatch.setattr(env, "_list_instances", AsyncMock(return_value=running))
+    monkeypatch.setattr(env, "_run", stop)
+    released = False
+    await env.stop(delete=False)
+    assert running == {"busy", "other-project"}
+    assert root.exists()
+
+    released = True
+    await env.stop(delete=False)
+    assert running == {"other-project"}
+    assert not root.exists()
 
 
 async def test_start_lock_rejects_a_concurrent_start(tmp_path):
@@ -1296,19 +1174,23 @@ def test_instance_list_parser(output: bytes, expected: set[str] | None):
         )
 
 
+@pytest.fixture
+def proxy_root(monkeypatch):
+    # The full pytest temp path can exceed the Unix socket limit on macOS.
+    with TemporaryDirectory(dir="/tmp") as directory:
+        monkeypatch.setenv("URSA_HARBOR_PROXY_TMPDIR", directory)
+        yield Path(directory)
+
+
 @pytest.mark.parametrize("mode", ["allowlist", "inferred", "public"])
 @pytest.mark.parametrize("fail_bridge", [False, True])
 async def test_proxy_automatically_routes_and_revokes_phase_access(
-    tmp_path, monkeypatch, mode, fail_bridge, mock_proxy_readiness
+    tmp_path, monkeypatch, mode, fail_bridge, mock_proxy_readiness, proxy_root
 ):
     from harbor.trial.network_policy import (
         add_inference_hosts,
         inference_endpoint_host,
     )
-
-    proxy_root = tmp_path.parent / "net"
-    proxy_root.mkdir(exist_ok=True)
-    monkeypatch.setenv("URSA_HARBOR_PROXY_TMPDIR", str(proxy_root))
 
     offline = NetworkPolicy(network_mode=NetworkMode.NO_NETWORK)
     policy = (

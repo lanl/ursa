@@ -18,7 +18,8 @@ jobs:
       - name: Install uv and set the python version
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.11"
+          # Harbor requires 3.12. Keep the other platforms on the project floor.
+          python-version: ${{ runner.os == 'Linux' && '3.12' || '3.11' }}
           enable-cache: true
           cache-dependency-glob: pyproject.toml
       - name: install project

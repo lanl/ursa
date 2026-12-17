@@ -3,8 +3,6 @@ from pathlib import Path
 
 import pytest
 
-pytest.importorskip("harbor")
-
 from ursa.cli.config import InferenceProviderConfig
 from ursa.integrations.harbor import UrsaHarborAgent
 from ursa.integrations.harbor.config import (
@@ -270,3 +268,32 @@ def test_opencode_chat_format_uses_harbor_connection_resolution(
 def test_removed_or_unknown_settings_are_rejected(option):
     with pytest.raises(ValueError):
         AgentConfig.model_validate({"harbor_agent": "codex", option: "value"})
+
+
+def test_local_model_template_preserves_tag_without_credentials(tmp_path):
+    result = resolve_run(
+        Path("task"),
+        AgentConfig(
+            harbor_agent=URSA_AGENT,
+            model_template="{provider}/{model_provider}:{model}",
+            env={"OLLAMA_CONTEXT_LENGTH": "8192"},
+        ),
+        ModelConfig(name="example:7b", provider="lab"),
+        InferenceProviderConfig.model_validate({
+            "model_provider": "ollama",
+            "base_url": "http://localhost:11434",
+        }),
+    )
+    assert result.environment() == {}
+    assert "OLLAMA_CONTEXT_LENGTH=8192" in result.cli_args()
+    assert "--api-key-name" not in result.cli_args()
+    assert result.agent.model_name == "lab/ollama:example:7b"
+    agent = UrsaHarborAgent(
+        logs_dir=tmp_path,
+        model_name=result.agent.model_name,
+        base_url=result.agent.base_url,
+        **result.agent.kwargs,
+    )
+    runtime, secrets = agent._materialize_native_config()
+    assert runtime["llm_model"]["model"] == "ollama:example:7b"
+    assert not secrets

@@ -7,8 +7,6 @@ import pytest
 from filelock import FileLock, Timeout
 from typer.testing import CliRunner
 
-pytest.importorskip("harbor")
-
 from ursa.artifacts.retention import restore_artifacts
 from ursa.integrations.harbor import app
 from ursa.integrations.harbor.retention import (

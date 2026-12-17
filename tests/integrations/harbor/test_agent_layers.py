@@ -1,21 +1,18 @@
 import asyncio
-import sys
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-
-pytest.importorskip("harbor")
-
 from harbor.agents.installed.base import BaseInstalledAgent
 from harbor.agents.installed.goose import Goose as UpstreamGoose
 
-from tests.test_harbor_singularity import _environment
+from tests.integrations.harbor.helpers import _environment, use_gnu_cp
 from ursa.integrations.harbor import UrsaHarborAgent, agent_layers
 from ursa.integrations.harbor.installed_agents import Goose
 
 pytestmark = pytest.mark.skipif(
-    sys.platform != "linux", reason="Linux install layers"
+    os.name != "posix", reason="POSIX install layers"
 )
 
 
@@ -29,7 +26,8 @@ def template(tmp_path):
 
 
 @pytest.fixture
-def builder(monkeypatch):
+def builder(monkeypatch, tmp_path):
+    use_gnu_cp(tmp_path, monkeypatch)
     environments, events = [], []
 
     async def start(self, force_build):
