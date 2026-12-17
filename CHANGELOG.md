@@ -1,4 +1,17 @@
-# Change Log
+# Changelog
+
+## Unreleased
+
+- Added Harbor 0.25 support with reusable agent/provider configuration.
+- Added artifact and whole-trial retention, archive, and restore to Harbor.
+- Cached Harbor agent installations, including URSA, for Apptainer/Singularity.
+- Added automatic HTTP/HTTPS allowlist proxying with optional host-side SOCKS5 for isolated Apptainer/Singularity runs.
+- Added `URSA_HARBOR_BUILDER` to select the Harbor Dockerfile builder.
+- Extended SOCKS proxying to all Harbor prebuild stages, with readiness waits for builds and runtime containers.
+- Added verified download staging and package mirror settings for restricted Harbor builds.
+- Honor runtime-specific temporary directories for Harbor writable overlays.
+- Fixed proxy shutdown stalls, local service routing, and shared HTTP client state.
+- Made invalid experience filenames and other tool inputs recoverable by agents.
 
 ## v0.18.1
 

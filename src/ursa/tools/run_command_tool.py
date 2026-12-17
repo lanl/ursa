@@ -69,34 +69,45 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
             "Invalid URSA_COMMAND_TIMEOUT_SECONDS: expected a positive integer "
             "number of seconds. Command was not executed."
         )
-    workspace_dir = Path(runtime.context.workspace)
-    exit_status = ""
-    if runtime.store is not None:
-        search_results = runtime.store.search(
-            ("workspace", "file_edit"), limit=1000
-        )
-        edited_files = [item.key for item in search_results]
-    else:
-        edited_files = []
-
-    if runtime.store is not None:
-        search_results = runtime.store.search(
-            ("workspace", "safe_codes"), limit=1000
-        )
-        safe_codes = [item.key for item in search_results]
-    else:
-        safe_codes = []
-
-    prompt_level = os.getenv("URSA_SAFETY_LEVEL", "default")
-    llm = runtime.context.llm
     events = ToolEvents.from_runtime("run_command", runtime)
-    if prompt_level.lower() in {"yolo", "none"}:
-        safety_result = SafetyAssessment(
-            is_safe=True, reason=f"User set safety level to {prompt_level}"
+    prompt_level = os.getenv("URSA_SAFETY_LEVEL", "default").strip().lower()
+    safety_error = _check_command_safety(query, runtime, events, prompt_level)
+    if safety_error is not None:
+        return safety_error
+    return _execute_command(query, runtime, events, prompt_level, timeout)
+
+
+def _check_command_safety(
+    query: str,
+    runtime: ToolRuntime[AgentContext],
+    events: ToolEvents,
+    prompt_level: str,
+) -> str | None:
+    if prompt_level in {"none", "yolo"}:
+        events.emit(
+            "Command safety check bypassed",
+            stage="safety_check",
+            query=query,
+            safe=True,
+            reason=f"URSA_SAFETY_LEVEL={prompt_level}",
         )
+        return None
     else:
+        if runtime.store is not None:
+            search_results = runtime.store.search(
+                ("workspace", "file_edit"), limit=1000
+            )
+            edited_files = [item.key for item in search_results]
+            search_results = runtime.store.search(
+                ("workspace", "safe_codes"), limit=1000
+            )
+            safe_codes = [item.key for item in search_results]
+        else:
+            edited_files = []
+            safe_codes = []
+
         safety_result = invoke_structured(
-            llm,
+            runtime.context.llm,
             SafetyAssessment,
             get_safety_prompt(
                 query, safe_codes, edited_files, prompt_level=prompt_level
@@ -131,6 +142,18 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
         reason=safety_result.reason,
     )
 
+    return None
+
+
+def _execute_command(
+    query: str,
+    runtime: ToolRuntime[AgentContext],
+    events: ToolEvents,
+    prompt_level: str,
+    timeout: int,
+) -> str:
+    workspace_dir = Path(runtime.context.workspace)
+    exit_status = ""
     try:
         with events.range(
             "execute",
