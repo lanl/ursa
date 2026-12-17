@@ -12,6 +12,7 @@ from ursa.cli.agent_management import (
     add_agent_management_subcommands,
     copy_agent,
     delete_agent,
+    history,
     import_agent,
     list_agents,
     save_agent,
@@ -41,6 +42,7 @@ from ursa.cli.rag_management import (
     handle_rag_command,
 )
 from ursa.cli.self import add_self_subcommands
+from ursa.sandbox import validate_network_sandbox_configuration
 from ursa.util.http import inject_truststore_into_ssl
 
 set_parsing_settings(docstring_parse_attribute_docstrings=True)
@@ -155,6 +157,14 @@ def build_parser() -> ArgumentParser:
     return parser
 
 
+def _validate_network_policy_or_exit() -> None:
+    try:
+        validate_network_sandbox_configuration()
+    except RuntimeError as exc:
+        print(f"Error: {exc}", file=sys.stderr)  # noqa: T201
+        raise SystemExit(2) from None
+
+
 def _initialize_hitl(config: UrsaConfig):
     """Create the runtime and report its contextual validation error cleanly."""
     from ursa.cli.runtime import HITL
@@ -251,6 +261,11 @@ def main(args=None):
             cmd_config = cfg.get(subcommand, None)
             save_agent(cmd_config.name, cmd_config.group)
             return
+        case "history":
+            cmd_config = cfg.get(subcommand, None)
+            history(cmd_config.name, cmd_config.group, cmd_config.mode)
+            return
+
         case "copy-agent":
             cmd_config = cfg.get(subcommand, None)
             copy_agent(
@@ -291,6 +306,7 @@ def main(args=None):
     if print_config(cfg, env_overrides, cli_overrides):
         exit(0)
 
+    _validate_network_policy_or_exit()
     ursa_config = merge_ursa_config(
         cfg,
         env_overrides=env_overrides,
@@ -330,10 +346,10 @@ def main(args=None):
                 run_kwargs["port"] = cmd_config.port
             mcp.run(**run_kwargs)
         case "exec":
-            from ursa.cli.tui.app import run_textual_once
+            from ursa.cli.one_shot import run_once
 
             hitl = _initialize_hitl(ursa_config)
-            run_textual_once(hitl, cmd_config.prompt)
+            run_once(hitl, cmd_config.prompt)
         case _:
             logging.error(f"Unknown subcommand {subcommand}")
             raise NotImplementedError

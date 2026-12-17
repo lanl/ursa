@@ -11,7 +11,7 @@ MIST is a family of molecular foundation models for property prediction. Browse
 the [MIST models on Hugging Face](https://huggingface.co/mist-models) before you
 begin to see the available weights and model cards. This tutorial connects one
 MIST model, but Nomad can serve additional MIST models or
-[a different SciFM](https://lanl.github.io/nomad/guides/model-builder.html).
+[a different SciFM](https://lanl.github.io/nomad/latest/guides/model-builder.html).
 
 ## What you will do
 
@@ -201,6 +201,6 @@ want URSA to connect to the local server.
 
 The endpoint uses unauthenticated local HTTP for this exercise. Before exposing
 Nomad on a network, apply appropriate authentication and transport security.
-See Nomad's [getting-started guide](https://lanl.github.io/nomad/guides/getting-started.html)
-and [deployment guide](https://lanl.github.io/nomad/deployments/guide.html) for
+See Nomad's [getting-started guide](https://lanl.github.io/nomad/latest/guides/getting-started.html)
+and [deployment guide](https://lanl.github.io/nomad/latest/deployments/guide.html) for
 production considerations.

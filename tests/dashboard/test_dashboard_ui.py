@@ -41,6 +41,25 @@ def test_dashboard_always_uses_welcome_screen_and_closed_panels(
     assert "background-size: cover;" in dashboard_html
 
 
+def test_markdown_renderer_supports_safe_scrollable_pipe_tables(
+    dashboard_html: str,
+) -> None:
+    assert "const src = escHtml(md);" in dashboard_html
+    assert "MD_TABLE_RULE.test(lines[1])" in dashboard_html
+    assert '<div class="mdTableWrap"><table>' in dashboard_html
+    assert ".md .mdTableWrap { overflow-x: auto;" in dashboard_html
+    assert "mdTableCells(lines[0]).map(c => `<th>${c}</th>`)" in dashboard_html
+    assert "lines.slice(2).map(line =>" in dashboard_html
+
+
+def test_markdown_lists_switch_type_at_the_same_indentation(
+    dashboard_html: str,
+) -> None:
+    assert "else if (top.tag !== tag)" in dashboard_html
+    assert "`</li></${open.pop().tag}><${tag}${start}>`" in dashboard_html
+    assert "open.push({indent, tag});" in dashboard_html
+
+
 def test_welcome_tasks_are_injected_from_shared_library(
     dashboard_html: str,
 ) -> None:

@@ -25,6 +25,19 @@ def test_long_command_preview_keeps_top_and_bottom_eight_lines():
     ]
 
 
+def test_command_output_shows_the_exit_status_outside_the_stderr_block():
+    clean = RunCommandCard._clean_output
+
+    assert clean("STDOUT:\nok\n\nSTDERR:\n\nEXIT CODE: 1") == (
+        "ok\nEXIT CODE: 1"
+    )
+    assert clean("STDOUT:\n\nSTDERR:\n\nEXIT CODE: 3") == "EXIT CODE: 3"
+    assert clean("STDOUT:\nok\nSTDERR:\nboom\n\nEXIT CODE: 2") == (
+        "STDOUT:\nok\nSTDERR:\nboom\nEXIT CODE: 2"
+    )
+    assert clean("STDOUT:\nok\nSTDERR:\n") == "ok"
+
+
 async def test_overlapping_commands_stay_compact_and_complete_independently(
     tmp_path,
 ):

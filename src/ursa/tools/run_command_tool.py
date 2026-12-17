@@ -17,7 +17,9 @@ from ursa.sandbox import (
     NoSandbox,
     SandboxError,
     _disable_sbx_suggestion,
+    network_access_enabled,
     parse_extra_writable_paths,
+    validate_network_sandbox_configuration,
 )
 from ursa.util.events import ToolEvents
 from ursa.util.rendering import event_artifact
@@ -51,7 +53,8 @@ def run_command(query: str, runtime: ToolRuntime[AgentContext]) -> str:
 
     Returns:
         A formatted string with "STDOUT:" followed by the truncated stdout and
-        "STDERR:" followed by the truncated stderr.
+        "STDERR:" followed by the truncated stderr. A command that exits with
+        a nonzero status adds "EXIT CODE:" followed by that status.
     """
     try:
         query = validate_ascii(query)
@@ -130,13 +133,14 @@ def _check_command_safety(
                 reason=safety_result.reason,
             )
             return tool_response
-        events.emit(
-            "Command passed safety check",
-            stage="safety_check",
-            query=query,
-            safe=True,
-            reason=safety_result.reason,
-        )
+
+    events.emit(
+        "Command passed safety check",
+        stage="safety_check",
+        query=query,
+        safe=True,
+        reason=safety_result.reason,
+    )
 
     return None
 
@@ -149,6 +153,7 @@ def _execute_command(
     timeout: int,
 ) -> str:
     workspace_dir = Path(runtime.context.workspace)
+    exit_status = ""
     try:
         with events.range(
             "execute",
@@ -157,11 +162,12 @@ def _execute_command(
             error="Command interrupted",
             query=query,
         ) as span:
-            access_network = os.getenv("URSA_ACCESS_NETWORK", "1") == "1"
+            access_network = network_access_enabled()
             enable_sbx = os.getenv("URSA_SBX", "1") == "1"
             extra_writable_paths = parse_extra_writable_paths(
                 "URSA_EXTRA_WRITABLE_PATHS"
             )
+            validate_network_sandbox_configuration()
             match (pf := platform.system()), prompt_level.lower(), enable_sbx:
                 # NOTE:
                 # * No sandbox if URSA_SAFETY_LEVEL=yolo or URSA_SBX=0
@@ -207,11 +213,14 @@ def _execute_command(
             stdout, stderr = result.stdout, result.stderr
             stdout = stdout.encode("utf-8", errors="ignore").decode("utf-8")
             stderr = stderr.encode("utf-8", errors="ignore").decode("utf-8")
+            returncode = getattr(result, "returncode", None)
+            if returncode:
+                exit_status = f"\nEXIT CODE: {returncode}"
             # Fit BOTH streams under a single overall cap
             stdout_fit, stderr_fit = _fit_streams_to_budget(
                 stdout or "",
                 stderr or "",
-                runtime.context.tool_character_limit,
+                runtime.context.tool_character_limit - len(exit_status),
             )
             artifacts = [
                 event_artifact(
@@ -226,7 +235,7 @@ def _execute_command(
                 if content
             ]
             span.update(
-                returncode=getattr(result, "returncode", None),
+                returncode=returncode,
                 stdout_chars=len(stdout or ""),
                 stderr_chars=len(stderr or ""),
                 stdout_truncated=stdout_fit != (stdout or ""),
@@ -254,7 +263,7 @@ def _execute_command(
             runtime.context.tool_character_limit,
         )
 
-    return f"STDOUT:\n{stdout_fit}\nSTDERR:\n{stderr_fit}"
+    return f"STDOUT:\n{stdout_fit}\nSTDERR:\n{stderr_fit}{exit_status}"
 
 
 def _fit_streams_to_budget(stdout: str, stderr: str, total_budget: int):
@@ -274,9 +283,12 @@ def _fit_streams_to_budget(stdout: str, stderr: str, total_budget: int):
     if len(stdout) + len(stderr) <= budget:
         return stdout, stderr
 
-    total_len = max(1, len(stdout) + len(stderr))
-    stdout_budget = int(budget * (len(stdout) / total_len))
-    stderr_budget = budget - stdout_budget
+    # A proportional split would cut a one-line error next to a long stdout
+    # down to a few characters, so the shorter stream keeps up to half.
+    stderr_budget = min(
+        len(stderr), max((budget + 1) // 2, budget - len(stdout))
+    )
+    stdout_budget = budget - stderr_budget
 
     stdout_snip, _ = _snip_text(stdout, stdout_budget)
     stderr_snip, _ = _snip_text(stderr, stderr_budget)

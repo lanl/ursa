@@ -50,7 +50,9 @@ def list_workspace_files(
             if any(part.startswith(".") for part in rel.parts):
                 continue
             paths.append(rel.as_posix())
-        paths = sorted(dict.fromkeys(paths))[: max(1, max_results)]
+        paths = sorted(dict.fromkeys(paths))
+        total = len(paths)
+        paths = paths[: max(1, max_results)]
     except Exception as exc:  # noqa: BLE001
         events.emit(
             "Workspace listing failed",
@@ -62,4 +64,10 @@ def list_workspace_files(
 
     if not paths:
         return "No matching files found in the workspace."
-    return "Workspace files:\n" + "\n".join(f"- {path}" for path in paths)
+    listing = "Workspace files:\n" + "\n".join(f"- {path}" for path in paths)
+    if total > len(paths):
+        listing += (
+            f"\nShowing the first {len(paths)} of {total} matching files; "
+            "raise max_results to list them all."
+        )
+    return listing

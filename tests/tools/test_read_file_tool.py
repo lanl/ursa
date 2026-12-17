@@ -1,4 +1,6 @@
 import os
+import socket
+import threading
 from pathlib import Path
 
 import pytest
@@ -21,6 +23,7 @@ def fixed_monotonic_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
         "ursa.util.events.monotonic_ns",
         lambda: FIXED_MONOTONIC_TIMESTAMP_NS,
     )
+    monkeypatch.delenv("URSA_NETWORK_ACCESS", raising=False)
 
 
 @pytest.mark.parametrize("absolute", [False, True])
@@ -82,7 +85,7 @@ def test_read_file_rejects_paths_outside_workspace(
         filename = "../secret.txt" if path_kind == "relative" else str(secret)
 
     monkeypatch.setattr(
-        "ursa.tools.read_file_tool.read_text_from_file",
+        "ursa.util.parse.read_text_from_file",
         lambda path: pytest.fail("Rejected files must not be read"),
     )
     result = invoke_with_parent_run(
@@ -145,9 +148,7 @@ def test_read_file_uses_pdf_reader(
     def fail_text_reader(path: Path) -> str:
         raise AssertionError("read_text_file should not be called for PDFs")
 
-    monkeypatch.setattr(
-        "ursa.tools.read_file_tool.read_text_from_file", fake_pdf_reader
-    )
+    monkeypatch.setattr("ursa.util.parse.read_text_from_file", fake_pdf_reader)
     monkeypatch.setattr(parse, "read_text_file", fail_text_reader)
 
     result = invoke_with_parent_run(
@@ -164,6 +165,24 @@ def test_read_file_uses_pdf_reader(
 
     assert result == "pdf contents"
     assert called["path"] == tmp_path / "report.pdf"
+
+
+def test_download_file_is_blocked_when_network_access_is_disabled(
+    monkeypatch, tmp_path: Path, chat_model: BaseChatModel
+):
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    monkeypatch.setattr(
+        "ursa.tools.read_file_tool.requests.get",
+        lambda *args, **kwargs: pytest.fail("network request must not run"),
+    )
+
+    result = download_file_tool.func(
+        url="https://example.com/file.txt",
+        output_path="file.txt",
+        runtime=make_runtime(tmp_path, llm=chat_model),
+    )
+
+    assert result == "Error downloading file: network access is disabled"
 
 
 def test_download_file_rejects_invalid_ascii_output_path_without_cleaning(
@@ -231,6 +250,40 @@ def test_download_file_rejects_paths_outside_workspace(
 
     assert "resolves outside workspace directory" in result
     assert not (outside / "file.txt").exists()
+
+
+def test_download_file_gives_up_on_a_server_that_never_answers(
+    monkeypatch,
+    tmp_path: Path,
+    chat_model: BaseChatModel,
+):
+    monkeypatch.setattr(
+        "ursa.tools.read_file_tool.DOWNLOAD_TIMEOUT_SECONDS", 0.2
+    )
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    results = []
+    with socket.socket() as silent_server:
+        silent_server.bind(("127.0.0.1", 0))
+        silent_server.listen(1)
+        port = silent_server.getsockname()[1]
+        download = threading.Thread(
+            target=lambda: results.append(
+                download_file_tool.func(
+                    url=f"http://127.0.0.1:{port}/file.txt",
+                    output_path="file.txt",
+                    runtime=make_runtime(tmp_path, llm=chat_model),
+                )
+            ),
+            daemon=True,
+        )
+        download.start()
+        download.join(10)
+        answers = list(results)
+
+    assert answers, "the download was still waiting after 10 seconds"
+    assert answers[0].startswith("Error downloading file:")
+    assert "timed out" in answers[0]
+    assert not (tmp_path / "file.txt").exists()
 
 
 def _read_skill(path, workspace, chat_model):

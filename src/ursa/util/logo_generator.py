@@ -35,7 +35,7 @@ _DEFAULT_CONSOLE = Console()
 DEFAULT_APERTURE = 0.75
 
 # Default image model (can still be overridden by callers passing model= / image_model=)
-DEFAULT_IMAGE_MODEL = "gpt-image-1.5"
+DEFAULT_IMAGE_MODEL = "gpt-image-2.5-sunburst"
 
 # When generating scenes with style="random" and n>1, pick distinct styles.
 SCENE_MULTI_STYLE_DEFAULT = True

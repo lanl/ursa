@@ -325,6 +325,9 @@ class HypothesisOrchestratorWorkflow(WorkflowToolsMixin, BaseWorkflow):
             group=self.group,
             **self._agent_kwargs,
         )
+        # Use the hypothesizer's effective workspace (including its default)
+        # for the orchestrator and all investigator workspaces.
+        self.workspace = self.hypothesizer.workspace
         self.max_hypotheses = max(1, int(max_hypotheses))
         self._orchestrator_override = orchestrator
 

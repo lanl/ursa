@@ -644,15 +644,16 @@ def read_pdf(path: str | Path) -> str:
         return f"[Error]: {e}"
 
 
-def read_text_file(path: str | Path) -> str:
+def read_text_file(path: str | Path, newline: str | None = None) -> str:
     """
     Reads in a file at a given path into a string
 
     Args:
         path: string filename, with path, to read in
+        newline: passed to open(); "" keeps the file's own line endings
     """
     try:
-        with open(path, "r", encoding="utf-8") as file:
+        with open(path, "r", encoding="utf-8", newline=newline) as file:
             return file.read()
     except UnicodeDecodeError:
         # If UTF-8 fails, it's likely binary

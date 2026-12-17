@@ -32,6 +32,7 @@ from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
 from typing import (
+    TYPE_CHECKING,
     Any,
     Callable,
     Generic,
@@ -58,7 +59,6 @@ from langchain_core.messages import (
 from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.runnables import RunnableConfig, RunnableLambda
 from langchain_core.runnables.config import merge_configs
-from langchain_mcp_adapters.client import MultiServerMCPClient
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -77,6 +77,7 @@ from langgraph.types import Command, Overwrite
 from ursa.observability.timing import (
     Telemetry,  # for timing / telemetry / metrics
 )
+from ursa.sandbox import network_access_enabled
 from ursa.security import (
     DEFAULT_GROUP_NAME,
     enforce_model_group_policy,
@@ -91,12 +92,15 @@ from ursa.util.checkpoint_retention import (
     prune_sqlite_checkpoints,
 )
 from ursa.util.events import DEFAULT_EVENT_LOGGING_HANDLER, AgentEvents
-from ursa.util.mcp import load_mcp_tools_with_sources
 from ursa.util.message_portability import make_portable
 from ursa.util.model_context import (
     DEFAULT_SUMMARIZATION_THRESHOLD,
     summarization_threshold,
 )
+
+if TYPE_CHECKING:
+    from langchain_mcp_adapters.client import MultiServerMCPClient
+
 
 logger = logging.getLogger(__name__)
 
@@ -1522,6 +1526,7 @@ class BaseAgent(Generic[TState], ABC):
             if storage_marker not in seen_resources:
                 seen_resources.add(storage_marker)
                 await self._async_storage.__aexit__(None, None, None)
+                await _stop_store_worker(self._async_storage)
                 await self._async_storage.conn.close()
 
                 # aiosqlite.Connection owns a non-daemon worker thread.
@@ -2008,6 +2013,20 @@ class BaseAgent(Generic[TState], ABC):
         )
 
 
+async def _stop_store_worker(store: Any) -> None:
+    """Stop a LangGraph batched store's worker task while the loop runs.
+
+    ``AsyncBatchedBaseStore`` only cancels its worker in ``__del__``. When the
+    store is dropped right before the event loop closes, that cancelled task
+    never finishes and Python logs "Task was destroyed but it is pending".
+    """
+    task = getattr(store, "_task", None)
+    if task is None or task.done():
+        return
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
 def _default_tool_error_handler(e: Exception):
     if isinstance(e, ToolInvocationError):
         return e.message
@@ -2016,6 +2035,14 @@ def _default_tool_error_handler(e: Exception):
     # Report any other tool failure back to the model instead of aborting the
     # whole graph run. Graph interrupts never reach this handler.
     return f"Tool error ({type(e).__name__}): {e}"
+
+
+_NETWORK_TOOL_NAMES = {
+    "download_file_tool",
+    "run_arxiv_search",
+    "run_osti_search",
+    "run_web_search",
+}
 
 
 class AgentWithTools:
@@ -2106,6 +2133,8 @@ class AgentWithTools:
         """
 
         def discover_and_apply() -> dict[str, str]:
+            from ursa.util.mcp import load_mcp_tools_with_sources
+
             # MCP adapters perform synchronous session/schema setup around
             # their async I/O, and applying tools rebuilds the graph. Own one
             # worker boundary for the complete operation so every caller—not
@@ -2151,6 +2180,13 @@ class AgentWithTools:
             mapping = dict(tools)
         else:
             mapping = {tool.name: tool for tool in tools}
+
+        if not network_access_enabled():
+            mapping = {
+                name: tool
+                for name, tool in mapping.items()
+                if name not in _NETWORK_TOOL_NAMES
+            }
 
         self._tools = mapping
         self.tool_node = ToolNode(

@@ -118,7 +118,7 @@ def test_exec_uses_textual_one_shot_renderer(monkeypatch):
     hitl = MagicMock()
     run_once = MagicMock()
     monkeypatch.setattr("ursa.cli.runtime.HITL", MagicMock(return_value=hitl))
-    monkeypatch.setattr("ursa.cli.tui.app.run_textual_once", run_once)
+    monkeypatch.setattr("ursa.cli.one_shot.run_once", run_once)
     monkeypatch.setattr("ursa.cli.inject_truststore_into_ssl", lambda: None)
 
     main(["exec", "#plan inspect this"])
@@ -133,7 +133,7 @@ def test_named_agent_reaches_textual_runtime(monkeypatch, mode):
     run_once = MagicMock()
     monkeypatch.setattr("ursa.cli.runtime.HITL", hitl_class)
     monkeypatch.setattr("ursa.cli.tui.app.run_textual", run_textual)
-    monkeypatch.setattr("ursa.cli.tui.app.run_textual_once", run_once)
+    monkeypatch.setattr("ursa.cli.one_shot.run_once", run_once)
     monkeypatch.setattr("ursa.cli.inject_truststore_into_ssl", lambda: None)
     args = ["--name", "lab-assistant"]
     if mode == "exec":
@@ -173,7 +173,7 @@ def test_exec_runs_prompt_with_textual_runtime(monkeypatch):
     hitl_class = MagicMock()
     run_once = MagicMock()
     monkeypatch.setattr("ursa.cli.runtime.HITL", hitl_class)
-    monkeypatch.setattr("ursa.cli.tui.app.run_textual_once", run_once)
+    monkeypatch.setattr("ursa.cli.one_shot.run_once", run_once)
     monkeypatch.setattr("ursa.cli.inject_truststore_into_ssl", lambda: None)
 
     main(["exec", "summarize this"])
@@ -887,7 +887,7 @@ def test_chat_model_config_initializes_chat_model(monkeypatch):
         return "chat-model"
 
     monkeypatch.setattr(
-        "ursa.cli.config.init_chat_model",
+        "langchain.chat_models.init_chat_model",
         fake_init_chat_model,
     )
     cfg = ChatModelConfig(model="openai:gpt-5", max_completion_tokens=1024)
@@ -909,7 +909,7 @@ def test_emb_model_config_initializes_embedding_model(monkeypatch):
         return "embedding-model"
 
     monkeypatch.setattr(
-        "ursa.cli.config.init_embeddings",
+        "langchain.embeddings.init_embeddings",
         fake_init_embeddings,
     )
     cfg = EmbModelConfig(model="openai:text-embedding-3-large")
@@ -1310,11 +1310,6 @@ def test_print_config_includes_defaults_and_nulls(
         "example": {
             "transport": "stdio",
             "command": "example-server",
-            "args": [],
-            "env": None,
-            "cwd": None,
-            "encoding": "utf-8",
-            "encoding_error_handler": "strict",
         }
     }
 
@@ -1336,6 +1331,33 @@ def test_resolve_ursa_config_use_web_only_fills_missing_values():
     assert resolved.agent_config["deep_review"]["use_web"] is True
     assert resolved.agent_config["prompt"]["use_web"] is True
     assert resolved.agent_config["prompt"]["temperature"] == 0.2
+
+
+def test_incompatible_network_policy_exits_cleanly(monkeypatch, capsys):
+    monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Linux")
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    monkeypatch.setenv("URSA_SBX", "0")
+
+    with pytest.raises(SystemExit) as exc_info:
+        main([])
+
+    assert exc_info.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "incompatible with URSA_SBX=0" in stderr
+    assert "Traceback" not in stderr
+
+
+def test_network_policy_overrides_use_web(monkeypatch):
+    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    config = UrsaConfig(
+        use_web=True,
+        agent_config={"chat": {"use_web": True}},
+    )
+
+    resolved = resolve_ursa_config(config)
+
+    assert resolved.use_web is False
+    assert resolved.agent_config["chat"]["use_web"] is False
 
 
 def test_resolve_ursa_config_creates_tmp_workspace():

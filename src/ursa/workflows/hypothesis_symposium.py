@@ -152,6 +152,9 @@ class HypothesisSymposiumWorkflow(WorkflowToolsMixin, BaseWorkflow):
             group=self.group,
             **self._agent_kwargs,
         )
+        # Use the hypothesizer's effective workspace (including its default)
+        # for every downstream symposium member.
+        self.workspace = self.hypothesizer.workspace
         self.max_hypotheses = max(1, int(max_hypotheses))
         self.revision_rounds = max(1, int(revision_rounds))
         self._symposium = symposium
@@ -664,9 +667,8 @@ class HypothesisSymposiumWorkflow(WorkflowToolsMixin, BaseWorkflow):
             members=members,
             revision_rounds=self.revision_rounds,
             persist_members=False,
-            # Thread the workflow workspace/group through so members run under
-            # the caller/dashboard-provided workspace instead of the shared
-            # cache directory. Passing None preserves BaseEnvironment defaults.
+            # Thread the hypothesizer's effective workspace through so every
+            # symposium member shares the same workspace root.
             workspace=self.workspace,
             group=self.group,
         )

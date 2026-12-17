@@ -8,7 +8,6 @@ from langchain_core.tools import tool
 
 from ursa.agents.base import AgentContext
 from ursa.util.events import ToolEvents
-from ursa.util.parse import read_text_file
 from ursa.util.rendering import event_artifact, file_content_mime_type
 from ursa.util.types import (
     AsciiStr,
@@ -166,6 +165,10 @@ def _validate_file_path(
     return file_path, None
 
 
+def _with_lf(text: str) -> str:
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
 def _allow_unsafe_writes_enabled() -> bool:
     """Return whether unsafe writes are explicitly enabled via environment.
 
@@ -246,6 +249,8 @@ def edit_code(
     Returns:
         Success / failure message.
     """
+    from ursa.util.parse import read_text_file
+
     try:
         filename = validate_ascii(filename)
     except AsciiValidationError as exc:
@@ -302,7 +307,7 @@ def edit_code(
         return f"Failed to edit {filename}: Invalid file path."
 
     try:
-        content = read_text_file(code_file)
+        raw = read_text_file(code_file, newline="")
     except FileNotFoundError:
         events.emit(
             "Failed to edit file",
@@ -334,9 +339,20 @@ def edit_code(
         )
         return f"Failed to edit {filename}: Could not read file: {exc}"
 
-    # Clean up markdown fences
-    old_code_clean = old_code
-    new_code_clean = new_code
+    # Edit on "\n", as the model reads the file, and write its endings back.
+    is_crlf = raw.count("\r") == raw.count("\r\n") == raw.count("\n") > 0
+    content = _with_lf(raw)
+    old_code_clean = _with_lf(old_code)
+    new_code_clean = _with_lf(new_code)
+    if not old_code_clean:
+        events.emit(
+            "No changes made",
+            stage="edit",
+            filename=filename,
+            path=str(code_file),
+            reason="'old_code' is empty.",
+        )
+        return f"No changes made to {filename}: 'old_code' is empty."
 
     if old_code_clean not in content:
         events.emit(
@@ -369,7 +385,12 @@ def edit_code(
                 filename=filename,
                 path=str(code_file),
             ) as span,
-            open(code_file, "w", encoding="utf-8") as f,
+            open(
+                code_file,
+                "w",
+                encoding="utf-8",
+                newline="\r\n" if is_crlf else "\n",
+            ) as f,
         ):
             f.write(updated)
             span.update(

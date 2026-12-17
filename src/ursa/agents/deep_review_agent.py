@@ -1,4 +1,6 @@
-from __future__ import annotations
+# Graph nodes take `config: RunnableConfig | None`; LangGraph injects the
+# config only when that annotation is a real type, so this module must not
+# use `from __future__ import annotations` (it silenced progress events).
 
 import re
 from datetime import UTC, datetime
@@ -24,6 +26,7 @@ from ursa.prompt_library.deepreview_prompts import (
     critic_prompt,
     hypothesizer_prompt,
 )
+from ursa.sandbox import network_access_enabled
 from ursa.tools import list_workspace_files, read_file
 from ursa.tools.search_tools import (
     run_arxiv_search,
@@ -73,6 +76,7 @@ class DeepReviewAgent(AgentWithTools, BaseAgent[DeepReviewState]):
         extra_tools: list[BaseTool] | None = None,
         **kwargs,
     ):
+        use_web = use_web and network_access_enabled()
         default_tools: list[BaseTool] = [list_workspace_files, read_file]
         if use_web:
             default_tools.extend([
