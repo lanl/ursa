@@ -46,6 +46,7 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.runnables import RunnableConfig
+from langchain_core.runnables.config import merge_configs
 from langgraph.graph.message import add_messages
 from langgraph.runtime import Runtime
 from langgraph.types import Overwrite
@@ -294,8 +295,9 @@ class ExecutionAgent(MailboxMixin, AgentWithTools, BaseAgent[ExecutionState]):
 
         # 4) Invoke the LLM with the prepared message sequence.
         try:
+            # Inherit the current turn's callbacks, including managed usage.
             response = self.tool_llm.invoke(
-                messages, self.build_config(tags=["agent"])
+                messages, config=merge_configs(config, {"tags": ["agent"]})
             )
             new_state["messages"].append(response)
         except Exception as e:  # noqa: BLE001
@@ -366,7 +368,7 @@ class ExecutionAgent(MailboxMixin, AgentWithTools, BaseAgent[ExecutionState]):
             self.llm,
             ReviewAssessment,
             review_messages,
-            config=self.build_config(tags=["review"]),
+            config=merge_configs(config, {"tags": ["review"]}),
             context="execution review assessment",
             fallback=ReviewAssessment(
                 is_complete=True,
@@ -447,17 +449,18 @@ class ExecutionAgent(MailboxMixin, AgentWithTools, BaseAgent[ExecutionState]):
         new_state["messages"] = new_state["messages"] + [recap_message]
 
         # 2) Invoke the LLM to generate a recap; capture content even on failure.
+        recap_config = merge_configs(config, {"tags": ["recap"]})
         try:
             response = self.llm.invoke(
                 input=new_state["messages"],
-                config=self.build_config(tags=["recap"]),
+                config=recap_config,
             )
             response_content = response.text
         except Exception:
             try:
                 response = self.tool_llm.invoke(
                     input=new_state["messages"],
-                    config=self.build_config(tags=["recap"]),
+                    config=recap_config,
                 )
                 response_content = response.text
             except Exception as e:

@@ -7,7 +7,7 @@ from langchain.tools import ToolException, tool
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_openai import ChatOpenAI
 
-from tests.agents.utils import RecordingChatModel
+from tests.agents.utils import RecordingChatModel, tool_call_message
 from ursa.agents.chat_agent import ChatAgent
 
 
@@ -195,12 +195,33 @@ async def test_spawn_agent_limit_becomes_recoverable_tool_error(
 async def test_local_spawn_agent_rejects_host_agent_type_selection(agent):
     with pytest.raises(ToolException, match="managed AgentRuntime"):
         await agent.tools["spawn_agent"].ainvoke({
-            "name": "planner",
-            "message": "Create a plan.",
-            "agent_type": "plan",
+            "name": "worker",
+            "message": "Execute the plan.",
+            "agent_type": "execute",
         })
 
     assert [member.agent_path for member in agent.walk_agents()] == ["root"]
+
+
+async def test_invalid_spawn_name_returns_an_error_to_the_model(tmp_path):
+    model = RecordingChatModel(
+        script=[
+            tool_call_message(
+                "spawn_agent",
+                {"name": "bad/name", "message": "Review this."},
+                "invalid",
+            ),
+            AIMessage(content="I'll choose a single name."),
+        ]
+    )
+    agent = ChatAgent(llm=model, workspace=tmp_path)
+    result = await agent.ainvoke("Delegate this review.")
+    error = model.calls[-1][-1]
+    assert error.type == "tool"
+    assert error.tool_call_id == "invalid"
+    assert error.status == "error"
+    assert "Subagent names" in error.content
+    assert result["messages"][-1].content == "I'll choose a single name."
 
 
 @pytest.mark.parametrize(

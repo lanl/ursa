@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import logging
 from collections import deque
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Coroutine, Mapping, Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, get_args
 from uuid import uuid4
 
 from fastmcp import FastMCP
@@ -27,6 +28,7 @@ from ursa.cli.config import (
 )
 from ursa.messaging.coordination import (
     MessageWait,
+    SubagentType,
     check_capacity,
     resolve_message_routes,
     validate_subagent_name,
@@ -42,6 +44,7 @@ from ursa.messaging.messages import (
 )
 from ursa.messaging.mixin import MailboxMixin
 from ursa.security import enforce_model_group_policy
+from ursa.tools.agent_tools import build_agent_tools
 from ursa.util.async_utils import cancel_tasks, maybe_await
 from ursa.util.has_optional_dep_group import has_optional_dep_group
 from ursa.util.inference_providers import validate_model_provider
@@ -52,7 +55,7 @@ from ursa.util.mcp import (
 )
 from ursa.util.secrets import SecretReference
 
-from .manager import AgentContext, AgentManager, AgentSpec
+from .manager import AgentContext, AgentManager, AgentRuntimeError, AgentSpec
 
 LOGGER = logging.getLogger(__name__)
 
@@ -70,20 +73,25 @@ _AGENT_TYPES = (
 )
 
 
-def _resolve_host_secrets(config: UrsaConfig) -> UrsaConfig:
-    """Resolve runtime secrets before configuration crosses a process boundary."""
+def _resolve_model_config(config: UrsaConfig) -> UrsaConfig:
+    """Resolve model credentials without making inherited keys explicit."""
     resolved = resolve_ursa_config(config)
     for field_name in ("llm_model", "emb_model"):
         model = getattr(resolved, field_name)
         if model is None or not isinstance(model.api_key, SecretReference):
             continue
-        setattr(
-            resolved,
-            field_name,
-            model.model_copy(update={"api_key": model.api_key.resolve()}),
+        materialized = model.model_copy(
+            update={"api_key": model.api_key.resolve()}
         )
+        materialized.__pydantic_fields_set__ = model.model_fields_set.copy()
+        setattr(resolved, field_name, materialized)
+    return resolved
 
-    for server_name, server in tuple(resolved.mcp_servers.items()):
+
+def _runner_config(config: UrsaConfig) -> UrsaConfig:
+    """Only the runner payload contains materialized MCP header values."""
+    servers = dict(config.mcp_servers)
+    for server_name, server in config.mcp_servers.items():
         headers = getattr(server, "headers", None)
         if not headers:
             continue
@@ -98,19 +106,18 @@ def _resolve_host_secrets(config: UrsaConfig) -> UrsaConfig:
                     f"Secret for MCP server {server_name!r} is not set"
                 )
             materialized[name] = secret.get_secret_value()
-        resolved.mcp_servers[server_name] = server.model_copy(
+        servers[server_name] = server.model_copy(
             update={"headers": materialized}
         )
-    return resolved
-
-
-def _runner_config(config: UrsaConfig) -> UrsaConfig:
-    """Remove host-only secret sources from a materialized runner config."""
     subagents = config.subagents.model_copy(
         update={"llm_model": None, "embedding_model": None}
     )
     return config.model_copy(
-        update={"inference_providers": {}, "subagents": subagents}
+        update={
+            "inference_providers": {},
+            "subagents": subagents,
+            "mcp_servers": servers,
+        }
     )
 
 
@@ -148,6 +155,18 @@ class _BufferedAgentMessage:
         }
 
 
+def _message_metadata(
+    thread_id: str, sender: str, recipient: str
+) -> dict[str, str]:
+    """Correlate callbacks for one invocation without changing public addresses."""
+    return {
+        "ursa_thread_id": thread_id,
+        "ursa_message_id": uuid4().hex,
+        "ursa_message_sender": sender,
+        "ursa_message_recipient": recipient,
+    }
+
+
 class _ProcessRuntimeBridge:
     """Child-side facade for hierarchy operations owned by the host."""
 
@@ -159,7 +178,7 @@ class _ProcessRuntimeBridge:
         self,
         name: str,
         message: str,
-        agent_type: str | None = None,
+        agent_type: SubagentType | None = None,
     ) -> tuple[str, Any]:
         payload: dict[str, Any] = {"name": name, "message": message}
         if agent_type is not None:
@@ -224,13 +243,28 @@ class _UrsaProcessAgent(_ProcessRuntimeBridge):
         tool_sources: Mapping[str, str] | None = None,
     ) -> None:
         super().__init__(context, agent_path)
+        self._turn_lock = asyncio.Lock()
+        self._install_agent(agent, tool_sources)
+        self.state: Any = None
+        self._inbox: asyncio.Queue[_RuntimePrompt] = asyncio.Queue()
+        self._worker: asyncio.Task[None] | None = None
+
+    def _install_agent(
+        self, agent: Any, tool_sources: Mapping[str, str] | None
+    ) -> None:
         self.agent = agent
         if isinstance(agent, MailboxMixin):
             agent._process_runtime = self
         self.tool_sources = dict(tool_sources or {})
-        self.state: Any = None
-        self._inbox: asyncio.Queue[_RuntimePrompt] = asyncio.Queue()
-        self._worker: asyncio.Task[None] | None = None
+
+    async def reconfigure(self, config: Mapping[str, Any]) -> None:
+        """Swap model-bound tools and graphs between turns, keeping this inbox and state."""
+        # on_message can submit turns independently of manager.call().
+        async with self._turn_lock:
+            replacement, sources = await _build_agent(config, previous=self)
+            previous = self.agent
+            self._install_agent(replacement, sources)
+        await _close_built_agent(previous)
 
     async def ainvoke(
         self, inputs: Any, config: Mapping[str, Any] | None = None
@@ -297,6 +331,13 @@ class _UrsaProcessAgent(_ProcessRuntimeBridge):
             if isinstance(sender, str) and isinstance(recipient, str):
                 message_sender = sender
                 message_recipient = recipient
+            # The callback bridge has captured these IDs. Keep them out of
+            # the agent's runnable config and model-facing conversation.
+            configured["metadata"] = {
+                key: value
+                for key, value in metadata.items()
+                if key not in {"ursa_thread_id", "ursa_message_id"}
+            }
         # Consume transport-only content here; do not copy it into every model
         # callback's metadata or forward it to LangChain's runnable config.
         for envelope in configured.pop("ursa_additional_messages", ()):
@@ -395,22 +436,23 @@ class _UrsaProcessAgent(_ProcessRuntimeBridge):
                 request_token = self.context._enter_request(
                     item.request_id or ""
                 )
-                committed_state = deepcopy(self.state)
-                if item.on_start is not None:
-                    await maybe_await(item.on_start())
-                # Formatting can scan skills or read files. Keep the inbox and
-                # heartbeat responsive while that synchronous work runs.
-                query = await asyncio.to_thread(self._format_prompt, item)
-                # Keep model cancellation separate from worker shutdown.
-                self.state = await asyncio.create_task(
-                    self.agent.ainvoke(query, config=item.config or None)
-                )
-                # Rendering failures must preserve the completed model state.
-                committed_state = self.state
-                if not item.response.done():
-                    item.response.set_result(
-                        str(self.agent.format_result(self.state))
+                async with self._turn_lock:
+                    committed_state = deepcopy(self.state)
+                    if item.on_start is not None:
+                        await maybe_await(item.on_start())
+                    # Formatting can scan skills or read files. Keep the inbox and
+                    # heartbeat responsive while that synchronous work runs.
+                    query = await asyncio.to_thread(self._format_prompt, item)
+                    # Keep model cancellation separate from worker shutdown.
+                    self.state = await asyncio.create_task(
+                        self.agent.ainvoke(query, config=item.config or None)
                     )
+                    # Rendering failures must preserve the completed model state.
+                    committed_state = self.state
+                    if not item.response.done():
+                        item.response.set_result(
+                            str(self.agent.format_result(self.state))
+                        )
             except asyncio.CancelledError:
                 self.state = committed_state
                 stopping = asyncio.current_task().cancelling()
@@ -507,12 +549,7 @@ class _UrsaProcessAgent(_ProcessRuntimeBridge):
             if not item.response.done():
                 item.response.cancel()
             self._inbox.task_done()
-        close = getattr(self.agent, "aclose", None)
-        if callable(close):
-            await close()
-        sync_close = getattr(self.agent, "close", None)
-        if callable(sync_close):
-            await asyncio.to_thread(sync_close)
+        await _close_built_agent(self.agent)
 
 
 async def _tool_schema(tool: Any) -> dict[str, Any] | None:
@@ -541,6 +578,15 @@ async def _ursa_agent_factory(
     config: Mapping[str, Any], context: AgentContext
 ) -> _UrsaProcessAgent:
     """Build exactly one requested URSA agent in the isolated process."""
+    agent, tool_sources = await _build_agent(config)
+    return _UrsaProcessAgent(
+        agent, context, str(config.get("agent_path") or "root"), tool_sources
+    )
+
+
+async def _build_agent(
+    config: Mapping[str, Any], *, previous: _UrsaProcessAgent | None = None
+) -> tuple[Any, Mapping[str, str]]:
     ursa_config = config["ursa_config"]
     if not isinstance(ursa_config, UrsaConfig):
         ursa_config = UrsaConfig.model_validate(ursa_config)
@@ -608,7 +654,18 @@ async def _ursa_agent_factory(
 
     tool_sources: Mapping[str, str] = {}
     try:
-        if resolved.mcp_servers and isinstance(agent, AgentWithTools):
+        # Managed executors need the same reply and delegation tools as chat.
+        if agent_name == "execute":
+            await asyncio.to_thread(agent.add_tool, build_agent_tools(agent))
+        if previous is not None and previous.tool_sources:
+            # MCP tools are independent of the LLM. Keep their live clients
+            # while replacing the graph and tools bound to the old model.
+            tool_sources = previous.tool_sources
+            tools = previous.agent.tools
+            await asyncio.to_thread(
+                agent.add_tool, [tools[name] for name in tool_sources]
+            )
+        elif resolved.mcp_servers and isinstance(agent, AgentWithTools):
             client = await asyncio.to_thread(
                 start_mcp_client, resolved.mcp_servers
             )
@@ -638,12 +695,7 @@ async def _ursa_agent_factory(
     except BaseException:
         await _close_built_agent(agent)
         raise
-    return _UrsaProcessAgent(
-        agent,
-        context,
-        agent_path,
-        tool_sources,
-    )
+    return agent, tool_sources
 
 
 async def _close_built_agent(agent: Any) -> None:
@@ -655,7 +707,7 @@ async def _close_built_agent(agent: Any) -> None:
         if callable(sync_close):
             await asyncio.to_thread(sync_close)
     except Exception:
-        LOGGER.exception("Failed to close partially constructed URSA agent")
+        LOGGER.exception("Failed to close URSA agent")
 
 
 @dataclass(slots=True)
@@ -689,6 +741,7 @@ class RuntimeHierarchyStatus:
     path: str
     parent: str | None
     state: str
+    thread_id: str
     pending_messages: int = 0
 
 
@@ -713,8 +766,11 @@ class AgentRuntime:
         *,
         manager: AgentManager | None = None,
     ) -> None:
-        self.config = _resolve_host_secrets(config)
-        self.thread_id = self.config.thread_id or "ursa"
+        self.config = _resolve_model_config(config)
+        # Preserve the default chat checkpoint for a named, durable session.
+        self.thread_id = self.config.thread_id or (
+            "ursa" if self.config.agent_name else uuid4().hex
+        )
         self.workspace = self.config.workspace
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.agent_name = self.config.agent_name
@@ -728,7 +784,6 @@ class AgentRuntime:
         # Model objects intentionally do not exist in the host process.
         self.model = None
         self.embedding = None
-        self._namespace = f"ursa:{uuid4().hex}"
         self._owns_manager = manager is None
         self._manager = manager or AgentManager(runtime=self.config.runtime)
         self._registered: set[str] = set()
@@ -740,9 +795,12 @@ class AgentRuntime:
         self._runtime_paths: dict[str, str] = {}
         self._runtime_roots: dict[str, str] = {}
         self._runtime_agent_names: dict[str, str] = {}
+        self._agent_configs: dict[str, UrsaConfig] = {}
         self._hierarchies: dict[str, dict[str, str]] = {}
+        # Public paths repeat across hierarchies. Once resolved, an agent's
+        # ID owns its work, waiting dependencies, and buffered deliveries.
         self._working_counts: dict[str, int] = {}
-        self._background_agent_tasks: set[asyncio.Task[Any]] = set()
+        self._background_agent_tasks: dict[asyncio.Task[Any], str] = {}
         self._background_teardown_tasks: set[asyncio.Task[None]] = set()
         self._stopping_subtrees: set[tuple[str, str]] = set()
         self._wait_dependencies: dict[str, set[MessageWait[str]]] = {}
@@ -750,11 +808,13 @@ class AgentRuntime:
             str, deque[_BufferedAgentMessage]
         ] = {}
         self._active_root_id: str | None = None
-        self._active_agent_ready = asyncio.Event()
+        self._root_startup: asyncio.Task[str] | None = None
+        self._root_tasks: dict[asyncio.Task[str], str] = {}
         self._register_lock = asyncio.Lock()
         self._hierarchy_lock = asyncio.Lock()
         self._subagent_cleanup_lock = asyncio.Lock()
         self._operation_lock = asyncio.Lock()
+        self._model_lock = asyncio.Lock()
         self._close_task: asyncio.Task[None] | None = None
         self._closed = False
 
@@ -770,7 +830,9 @@ class AgentRuntime:
                 agent_class=getattr(agents, class_name),
                 config=agent_config,
                 manager=self._manager,
-                runtime_id=f"{self._namespace}:{name}",
+                runtime_id=self.thread_id
+                if name == "chat"
+                else f"{self.thread_id}:{name}",
             )
         unknown = set(self.config.agent_config) - set(self.agents)
         if unknown:
@@ -803,13 +865,37 @@ class AgentRuntime:
         config: UrsaConfig,
         mcp_tool_specs: list[dict[str, Any]] | None = None,
     ) -> None:
+        payload = self._runner_payload(
+            runtime_id, name, path, config, mcp_tool_specs
+        )
+        await self._manager.register(
+            AgentSpec(
+                agent_id=runtime_id,
+                factory="ursa.runtime.agent_runtime:_ursa_agent_factory",
+                config=payload,
+            )
+        )
+        self._agent_configs[runtime_id] = config
+        self._manager.set_runtime_request_handler(
+            runtime_id, self._handle_runtime_request
+        )
+
+    @staticmethod
+    def _runner_payload(
+        runtime_id: str,
+        name: str,
+        path: str,
+        config: UrsaConfig,
+        mcp_tool_specs: list[dict[str, Any]] | None,
+    ) -> dict[str, Any]:
         # multiprocessing copies each configuration. A shallow host copy avoids
         # copying TemporaryDirectory's cleanup finalizer while filtering options.
         config = config.model_copy(
             update={
+                "thread_id": runtime_id,
                 "agent_config": {
                     name: dict(config.agent_config.get(name) or {})
-                }
+                },
             }
         )
         payload = {
@@ -819,16 +905,7 @@ class AgentRuntime:
         }
         if mcp_tool_specs is not None:
             payload["mcp_tool_specs"] = mcp_tool_specs
-        await self._manager.register(
-            AgentSpec(
-                agent_id=runtime_id,
-                factory="ursa.runtime.agent_runtime:_ursa_agent_factory",
-                config=payload,
-            )
-        )
-        self._manager.set_runtime_request_handler(
-            runtime_id, self._handle_runtime_request
-        )
+        return payload
 
     async def get_agent(self, name: str) -> RuntimeAgent:
         async with self.use_agent(name) as agent:
@@ -843,6 +920,20 @@ class AgentRuntime:
             await self._capture_mcp_tool_specs(runtime_id)
             yield self.agents[name]
 
+    async def _start_root(self, name: str) -> str:
+        async with self.use_agent(name) as agent:
+            self._active_root_id = agent.runtime_id
+            return agent.runtime_id
+
+    def _root_task(
+        self, thread_id: str, operation: Coroutine[Any, Any, str]
+    ) -> asyncio.Task[str]:
+        """Make both startup and the first turn independently interruptible."""
+        task = asyncio.create_task(operation)
+        self._root_tasks[task] = thread_id
+        task.add_done_callback(self._root_tasks.pop)
+        return task
+
     async def run_agent(
         self,
         name: str,
@@ -850,34 +941,35 @@ class AgentRuntime:
         callbacks: Sequence[Any] | None = None,
     ) -> str:
         """Run one agent without blocking lifecycle control operations."""
-        async with self.use_agent(name) as agent:
-            runtime_id = agent.runtime_id
-            self._active_root_id = runtime_id
-            self._active_agent_ready.set()
+        # Follow-ups share this launch's outcome, including startup failures.
+        if name not in self.agents:
+            raise ValueError(f"Unknown agent {name}")
+        runtime_id = self.agents[name].runtime_id
+        self._root_startup = self._root_task(runtime_id, self._start_root(name))
+        await self._root_startup
         configured = tuple(callbacks or ())
-        await self._notify_callbacks(
-            configured,
-            "on_hierarchy_message",
-            "user",
-            ("root",),
-            prompt,
-        )
-        self._mark_working("root", 1)
+        self._mark_working(runtime_id, 1)
         try:
-            result = await self._manager.invoke(
+            result = await self._root_task(
                 runtime_id,
-                prompt,
-                config={
-                    "metadata": {
-                        "ursa_message_sender": "user",
-                        "ursa_message_recipient": "root",
-                    }
-                },
-                callbacks=configured,
+                self._invoke_root(runtime_id, prompt, configured),
             )
         finally:
-            self._mark_working("root", -1)
+            self._mark_working(runtime_id, -1)
         return await self._record_user_reply(name, "root", result, configured)
+
+    async def _invoke_root(
+        self, runtime_id: str, prompt: str, callbacks: Sequence[Any]
+    ) -> str:
+        await self._notify_callbacks(
+            callbacks, "on_hierarchy_message", "user", ("root",), prompt
+        )
+        return await self._manager.invoke(
+            runtime_id,
+            prompt,
+            config={"metadata": _message_metadata(runtime_id, "user", "root")},
+            callbacks=callbacks,
+        )
 
     async def _capture_mcp_tool_specs(self, runtime_id: str) -> None:
         """Reuse root MCP schemas when starting equivalent child agents."""
@@ -934,9 +1026,23 @@ class AgentRuntime:
     def active_agent_path(self) -> str | None:
         return "root" if self._active_root_id is not None else None
 
+    def active_agent_thread_id(self, path: str = "root") -> str | None:
+        """Look up the current occupant of a public path in this hierarchy."""
+        return self._hierarchies.get(self._active_root_id or "", {}).get(path)
+
     async def wait_for_active_agent(self) -> str:
-        await self._active_agent_ready.wait()
-        if self._active_root_id is None:
+        """Wait for the launch that owns this follow-up, never a later one."""
+        startup = self._root_startup
+        if startup is not None:
+            try:
+                await asyncio.shield(startup)
+            except asyncio.CancelledError:
+                if not startup.cancelled():
+                    raise
+                raise RuntimeError("Agent startup was cancelled") from None
+            if startup is not self._root_startup:
+                raise RuntimeError("Agent startup was superseded")
+        if self._closed or self._active_root_id is None:
             raise RuntimeError("No active agent hierarchy")
         return "root"
 
@@ -952,14 +1058,14 @@ class AgentRuntime:
             return []
         statuses = []
         for path, runtime_id in self._hierarchies.get(root_id, {}).items():
-            pending = len(self._buffered_agent_messages.get(path, ()))
+            pending = len(self._buffered_agent_messages.get(runtime_id, ()))
             if self._is_stopping_path(root_id, path):
                 state = "Stopping"
             elif runtime_id in self._subagent_start_tasks:
                 state = "Starting"
-            elif self._wait_dependencies.get(path):
+            elif self._wait_dependencies.get(runtime_id):
                 state = "Waiting"
-            elif self._working_counts.get(path, 0):
+            elif self._working_counts.get(runtime_id, 0):
                 state = "Working"
             elif pending:
                 state = "Queued"
@@ -970,6 +1076,7 @@ class AgentRuntime:
                     path=path,
                     parent=path.rsplit("/", 1)[0] if "/" in path else None,
                     state=state,
+                    thread_id=runtime_id,
                     pending_messages=pending,
                 )
             )
@@ -1075,6 +1182,20 @@ class AgentRuntime:
             )
         )
 
+    async def kill_agent_thread(self, thread_id: str) -> None:
+        """Interrupt one agent, preserving its address, children and last snapshot."""
+        # Settle queued follow-ups before cancelling the active turn. Otherwise
+        # finishing it would immediately start the agent again to drain them.
+        buffered = self._buffered_agent_messages.pop(thread_id, ())
+        self._fail_buffered_messages(tuple(buffered), asyncio.CancelledError())
+        tasks = self._root_tasks | self._background_agent_tasks
+        await cancel_tasks(
+            *(task for task, owner in tasks.items() if owner == thread_id)
+        )
+        await self._cancel_subagent_starts((thread_id,))
+        if thread_id in self._runtime_paths:
+            await self._manager.kill_agent(thread_id, force=True)
+
     async def send_message(
         self, name: str, payload: Any, *, sender: str = "host"
     ) -> None:
@@ -1083,22 +1204,23 @@ class AgentRuntime:
             runtime_id = self.agents[name].runtime_id
         await self._manager.send_message(runtime_id, payload, sender=sender)
 
-    def _mark_working(self, path: str, delta: int) -> None:
-        count = max(0, self._working_counts.get(path, 0) + delta)
+    def _mark_working(self, runtime_id: str, delta: int) -> None:
+        count = max(0, self._working_counts.get(runtime_id, 0) + delta)
         if count:
-            self._working_counts[path] = count
+            self._working_counts[runtime_id] = count
         else:
-            self._working_counts.pop(path, None)
-            self._flush_buffered_agent_messages(path)
+            self._working_counts.pop(runtime_id, None)
+            self._flush_buffered_agent_messages(runtime_id)
 
-    def _flush_buffered_agent_messages(self, path: str) -> None:
+    def _flush_buffered_agent_messages(self, runtime_id: str) -> None:
         """Schedule messages that were not consumed by an in-flight wait."""
-        buffered = self._buffered_agent_messages.pop(path, None)
+        buffered = self._buffered_agent_messages.pop(runtime_id, None)
         if not buffered:
             return
         items = tuple(buffered)
         primary, additional = items[0], items[1:]
-        root_id = self._runtime_roots.get(primary.target_id)
+        path = primary.target_path
+        root_id = self._runtime_roots.get(runtime_id)
         if (
             self._closed
             or root_id is None
@@ -1112,10 +1234,10 @@ class AgentRuntime:
         self._schedule_message_target(primary, additional=additional)
 
     def _take_buffered_agent_messages(
-        self, path: str
+        self, runtime_id: str
     ) -> tuple[_BufferedAgentMessage, ...]:
         """Drain arrivals together so one busy turn cannot hide newer input."""
-        buffered = self._buffered_agent_messages.pop(path, None) or ()
+        buffered = self._buffered_agent_messages.pop(runtime_id, None) or ()
         for item in buffered:
             self._complete_in_band_delivery(item)
         return tuple(buffered)
@@ -1149,16 +1271,16 @@ class AgentRuntime:
     ) -> Any:
         if action == "spawn":
             message = str(payload.get("message") or "")
-            child_path = await self._spawn_runtime_subagent(
+            sender_path = self._runtime_paths[sender_runtime_id]
+            _, child_path = await self._spawn_runtime_subagent(
                 sender_runtime_id,
                 str(payload.get("name") or ""),
                 payload.get("agent_type"),
+                message=message,
+                callbacks=callbacks,
             )
-            child_id, child_path = self._resolve_path(
-                sender_runtime_id, child_path
-            )
-            acknowledgements = await self._queue_message_targets(
-                sender_runtime_id, [(child_id, child_path)], message, callbacks
+            acknowledgements = await self._acknowledge_messages(
+                sender_path, (child_path,), message, callbacks
             )
             return {"path": child_path, "response": acknowledgements[0]}
         if action == "list":
@@ -1179,12 +1301,10 @@ class AgentRuntime:
             self._wake_runtime_waiters(sender_runtime_id)
             return None
         if action in {"invoke", "invoke_many"}:
-            targets = (
-                [str(payload.get("target") or "")]
-                if action == "invoke"
-                else payload.get("targets")
-            )
-            if action == "invoke_many":
+            if action == "invoke":
+                targets = [str(payload.get("target") or "")]
+            else:
+                targets = payload.get("targets")
                 if not isinstance(targets, list) or not targets:
                     raise ValueError(
                         "targets must be a non-empty list of agent paths"
@@ -1246,26 +1366,29 @@ class AgentRuntime:
                     )
                 if self._is_stopping_path(root_id, target_path):
                     raise ValueError(f"Agent {target_path!r} is stopping")
-            acknowledgements = [
+            for target_id, target_path in resolved:
                 self._accept_message_target(
                     sender_path, target_id, target_path, message, callbacks
                 )
-                for target_id, target_path in resolved
-            ]
-        # Delivery is now accepted in the host queue. Log the aggregate only
-        # after the lock recheck succeeds, so rejected broadcasts never appear
-        # in `/coordination` as if they were received.
+        return await self._acknowledge_messages(
+            sender_path, tuple(path for _, path in resolved), message, callbacks
+        )
+
+    async def _acknowledge_messages(
+        self,
+        sender_path: str,
+        targets: tuple[str, ...],
+        message: str,
+        callbacks: Sequence[Any],
+    ) -> list[str]:
+        """Log accepted deliveries after releasing the hierarchy lock."""
         try:
             await self._notify_callbacks(
-                callbacks,
-                "on_hierarchy_message",
-                sender_path,
-                tuple(target_path for _target_id, target_path in resolved),
-                message,
+                callbacks, "on_hierarchy_message", sender_path, targets, message
             )
         except Exception:
             LOGGER.exception("Could not record a delivered hierarchy message")
-        return acknowledgements
+        return [f"Message queued for {path}." for path in targets]
 
     def _validate_message_target(
         self, sender_runtime_id: str, target: str
@@ -1288,14 +1411,13 @@ class AgentRuntime:
         self, sender_runtime_id: str, target: str
     ) -> str:
         """Recursively unregister a descendant subtree owned by the caller."""
-        target_id, target_path = self._resolve_path(sender_runtime_id, target)
-        sender_path = self._runtime_paths[sender_runtime_id]
-        if target_id == sender_runtime_id or not target_path.startswith(
-            f"{sender_path}/"
-        ):
-            raise ValueError("An agent can only stop one of its descendants")
-
         async with self._hierarchy_lock:
+            _, target_path = self._resolve_path(sender_runtime_id, target)
+            sender_path = self._runtime_paths[sender_runtime_id]
+            if not target_path.startswith(f"{sender_path}/"):
+                raise ValueError(
+                    "An agent can only stop one of its descendants"
+                )
             root_id = self._runtime_roots[sender_runtime_id]
             hierarchy = self._hierarchies[root_id]
             subtree = [
@@ -1303,20 +1425,12 @@ class AgentRuntime:
                 for path, runtime_id in hierarchy.items()
                 if path == target_path or path.startswith(f"{target_path}/")
             ]
-            # A valid resolved target is necessarily in this hierarchy, but
-            # retaining a defensive error makes a race recoverable to the tool.
-            if not subtree:
-                raise KeyError(
-                    f"Unknown agent path {target!r} from {sender_path!r}"
-                )
             if self._is_stopping_path(root_id, target_path):
                 raise ValueError(f"Agent {target_path!r} is already stopping")
             self._stopping_subtrees.add((root_id, target_path))
-            task_names = {
-                f"ursa-message-{path}" for path, _runtime_id in subtree
-            }
-            for task in tuple(self._background_agent_tasks):
-                if task.get_name() in task_names:
+            stopped_ids = {runtime_id for _, runtime_id in subtree}
+            for task, owner_id in self._background_agent_tasks.items():
+                if owner_id in stopped_ids:
                     task.cancel()
             teardown = asyncio.create_task(
                 self._teardown_runtime_subagent(root_id, target_path, subtree),
@@ -1343,25 +1457,9 @@ class AgentRuntime:
                 await self._unregister_subagent(runtime_id)
         finally:
             async with self._hierarchy_lock:
-                hierarchy = self._hierarchies.get(root_id)
-                for path, runtime_id in subtree:
-                    if (
-                        hierarchy is not None
-                        and hierarchy.get(path) == runtime_id
-                    ):
-                        hierarchy.pop(path, None)
-                    self._dynamic_runtime_ids.discard(runtime_id)
-                    self._runtime_paths.pop(runtime_id, None)
-                    self._runtime_roots.pop(runtime_id, None)
-                    self._runtime_agent_names.pop(runtime_id, None)
-                    self._working_counts.pop(path, None)
-                    buffered = self._buffered_agent_messages.pop(path, ())
-                    self._fail_buffered_messages(
-                        tuple(buffered),
-                        RuntimeError(f"Agent {path!r} was stopped"),
-                    )
+                for _, runtime_id in subtree:
+                    self._forget_subagent(runtime_id)
                 self._stopping_subtrees.discard((root_id, target_path))
-                self._wake_all_waiters()
 
     def _teardown_task_done(self, task: asyncio.Task[None]) -> None:
         self._background_teardown_tasks.discard(task)
@@ -1393,12 +1491,11 @@ class AgentRuntime:
         resolved = [
             self._resolve_path(sender_runtime_id, item) for item in targets
         ]
-        target_paths = [path for _target_id, path in resolved]
-        if any(target_id == sender_runtime_id for target_id, _path in resolved):
+        target_ids = tuple(target_id for target_id, _ in resolved)
+        if sender_runtime_id in target_ids:
             raise ValueError("An agent cannot wait for itself")
-        sender_path = self._runtime_paths[sender_runtime_id]
         timeout = wait_timeout(timeout_value)
-        if buffered := self._take_buffered_agent_messages(sender_path):
+        if buffered := self._take_buffered_agent_messages(sender_runtime_id):
             if len(buffered) == 1:
                 item = buffered[0]
                 return agent_message_wait_result(
@@ -1413,36 +1510,41 @@ class AgentRuntime:
                 )
             )
 
-        waiter = MessageWait[str](targets=tuple(target_paths))
-        self._wait_dependencies.setdefault(sender_path, set()).add(waiter)
+        waiter = MessageWait(targets=target_ids)
+        self._wait_dependencies.setdefault(sender_runtime_id, set()).add(waiter)
         try:
             return await wait_for_completion(
                 waiter,
-                target_paths,
-                lambda: self._completed_wait_targets(resolved, sender_path),
+                [path for _, path in resolved],
+                lambda: self._completed_wait_targets(
+                    resolved, sender_runtime_id
+                ),
                 timeout,
                 wait_all,
             )
         finally:
-            dependencies = self._wait_dependencies.get(sender_path)
+            dependencies = self._wait_dependencies.get(sender_runtime_id)
             if dependencies is not None:
                 dependencies.discard(waiter)
                 if not dependencies:
-                    self._wait_dependencies.pop(sender_path, None)
+                    self._wait_dependencies.pop(sender_runtime_id, None)
 
     def _completed_wait_targets(
-        self, resolved: list[tuple[str, str]], waiting_path: str
+        self, resolved: list[tuple[str, str]], waiting_id: str
     ) -> list[tuple[str, str | None]]:
-        """Return idle targets or targets that would close a wait cycle."""
+        """Report stopped or idle agents and targets that close a wait cycle."""
         completed = []
         for runtime_id, path in resolved:
-            if runtime_id in self._subagent_start_tasks:
+            root_id = self._runtime_roots.get(runtime_id)
+            if root_id is None or self._is_stopping_path(root_id, path):
+                completed.append((path, "stopped"))
+            elif runtime_id in self._subagent_start_tasks:
                 continue
-            if not self._working_counts.get(path, 0):
+            elif not self._working_counts.get(runtime_id, 0):
                 completed.append((path, None))
             elif relation := wait_dependency(
-                path,
-                waiting_path,
+                runtime_id,
+                waiting_id,
                 lambda agent: (
                     target
                     for waiter in self._wait_dependencies.get(agent, ())
@@ -1453,13 +1555,10 @@ class AgentRuntime:
         return completed
 
     def _wake_runtime_waiters(
-        self, sender_runtime_id: str, *, delivery: str | None = None
+        self, runtime_id: str, *, delivery: str | None = None
     ) -> bool:
         return wake_waiters(
-            self._wait_dependencies.get(
-                self._runtime_paths.get(sender_runtime_id), ()
-            ),
-            delivery,
+            self._wait_dependencies.get(runtime_id, ()), delivery
         )
 
     def _accept_message_target(
@@ -1471,7 +1570,7 @@ class AgentRuntime:
         callbacks: Sequence[Any],
         *,
         response: asyncio.Future[str | None] | None = None,
-    ) -> str:
+    ) -> None:
         """Accept a message while the caller holds ``_hierarchy_lock``."""
         # A model paused inside wait_for cannot process a separate inbox turn
         # until its current invocation finishes. Deliver the first arriving
@@ -1485,7 +1584,7 @@ class AgentRuntime:
         ):
             if response is not None and not response.done():
                 response.set_result(None)
-            return f"Message queued for {target_path}."
+            return
         item = _BufferedAgentMessage(
             sender_path=sender_path,
             target_id=target_id,
@@ -1494,13 +1593,15 @@ class AgentRuntime:
             callbacks=tuple(callbacks),
             response=response,
         )
-        if self._working_counts.get(target_path, 0):
-            self._buffered_agent_messages.setdefault(
-                target_path, deque()
-            ).append(item)
-            return f"Message queued for {target_path}."
-        self._schedule_message_target(item)
-        return f"Message queued for {target_path}."
+        if (
+            target_id in self._subagent_start_tasks
+            or target_id in self._working_counts
+        ):
+            self._buffered_agent_messages.setdefault(target_id, deque()).append(
+                item
+            )
+        else:
+            self._schedule_message_target(item)
 
     def _schedule_message_target(
         self,
@@ -1509,14 +1610,14 @@ class AgentRuntime:
         additional: Sequence[_BufferedAgentMessage] = (),
     ) -> None:
         """Start one turn for already-validated messages to the same agent."""
-        self._mark_working(item.target_path, 1)
+        self._mark_working(item.target_id, 1)
         items = (item, *additional)
         task_state = {"started": False}
         task = asyncio.create_task(
             self._invoke_message_target(items, task_state),
             name=f"ursa-message-{item.target_path}",
         )
-        self._background_agent_tasks.add(task)
+        self._background_agent_tasks[task] = item.target_id
         task.add_done_callback(
             lambda done: self._agent_task_done(
                 done,
@@ -1539,6 +1640,10 @@ class AgentRuntime:
         response_item = deliveries[-1] if deliveries else item
         callbacks = response_item.callbacks
         response = response_item.response
+        metadata = _message_metadata(
+            item.target_id, item.sender_path, item.target_path
+        )
+        message_id = metadata["ursa_message_id"]
         succeeded = False
         try:
             if deliveries:
@@ -1552,16 +1657,17 @@ class AgentRuntime:
                         self._complete_in_band_delivery(delivery)
             else:
                 await self._notify_callbacks(
-                    callbacks, "on_agent_message_start", item.target_path
+                    callbacks,
+                    "on_agent_message_start",
+                    item.target_path,
+                    thread_id=item.target_id,
+                    message_id=message_id,
                 )
             result = await self._manager.invoke(
                 item.target_id,
                 item.message,
                 config={
-                    "metadata": {
-                        "ursa_message_recipient": item.target_path,
-                        "ursa_message_sender": item.sender_path,
-                    },
+                    "metadata": metadata,
                     "ursa_additional_messages": [
                         item.envelope() for item in additional
                     ],
@@ -1575,12 +1681,14 @@ class AgentRuntime:
             self._fail_buffered_messages(deliveries, exc)
             raise
         finally:
-            self._mark_working(item.target_path, -1)
+            self._mark_working(item.target_id, -1)
             if not deliveries:
                 await self._notify_callbacks(
                     callbacks,
                     "on_agent_message_end",
                     item.target_path,
+                    thread_id=item.target_id,
+                    message_id=message_id,
                     succeeded=succeeded,
                 )
 
@@ -1592,7 +1700,7 @@ class AgentRuntime:
         task_state: Mapping[str, bool],
     ) -> None:
         """Retrieve background failures so they only reach structured logs."""
-        self._background_agent_tasks.discard(task)
+        self._background_agent_tasks.pop(task, None)
         if not task_state["started"]:
             target_path = items[0].target_path
             self._fail_buffered_messages(
@@ -1601,11 +1709,13 @@ class AgentRuntime:
                     f"Message delivery to {target_path!r} was cancelled before start"
                 ),
             )
-            self._mark_working(target_path, -1)
+            self._mark_working(items[0].target_id, -1)
         self._log_task_failure(task, "Asynchronous agent message failed")
 
     @staticmethod
-    async def _cancel_background_tasks(tasks: set[asyncio.Task[Any]]) -> None:
+    async def _cancel_background_tasks(
+        tasks: set[asyncio.Task[Any]] | dict[asyncio.Task[Any], str],
+    ) -> None:
         await cancel_tasks(*tasks)
         tasks.clear()
 
@@ -1613,8 +1723,11 @@ class AgentRuntime:
         self,
         parent_runtime_id: str,
         name: str,
-        agent_type: Any = None,
-    ) -> str:
+        agent_type: SubagentType | None = None,
+        *,
+        message: str | None = None,
+        callbacks: Sequence[Any] = (),
+    ) -> tuple[str, str]:
         validate_subagent_name(name)
         async with self._hierarchy_lock:
             if self._closed:
@@ -1635,30 +1748,29 @@ class AgentRuntime:
                 self.config.subagents.max_depth,
             )
 
-            parent_agent_name = self._runtime_agent_names[parent_runtime_id]
-            agent_name = self._resolve_subagent_type(
-                agent_type, parent_agent_name
+            # Validate the effective type even for RPCs bypassing the tool schema.
+            agent_name = (
+                self._runtime_agent_names[parent_runtime_id]
+                if agent_type is None
+                else agent_type
             )
+            allowed = get_args(SubagentType)
+            if agent_name not in allowed:
+                raise ValueError(
+                    f"Unknown subagent agent_type {agent_name!r}. "
+                    f"Choose one of {', '.join(allowed)}."
+                )
             cached_mcp_tool_specs = self._cached_mcp_tool_specs()
-            runtime_id = f"{root_id}:sub:{child_path}"
-            child_config = _resolve_host_secrets(
-                self.config.model_copy(
+            # Reusing a public path must never revive a previous agent's thread.
+            runtime_id = uuid4().hex
+            parent = self._agent_configs[parent_runtime_id]
+            child_config = _resolve_model_config(
+                parent.model_copy(
                     update={
-                        "llm_model": (
-                            self.config.subagents.llm_model
-                            or self.config.llm_model
-                        ),
-                        "emb_model": (
-                            self.config.subagents.embedding_model
-                            if self.config.subagents.embedding_model is not None
-                            else self.config.emb_model
-                        ),
-                        # Every hierarchy member writes to the root's durable
-                        # agent store. Their thread IDs below remain distinct,
-                        # so LangGraph keeps each agent's history isolated
-                        # inside the shared checkpoint database.
-                        "agent_name": self.config.agent_name,
-                        "thread_id": f"{self.thread_id}:{child_path}",
+                        "llm_model": parent.subagents.llm_model
+                        or parent.llm_model,
+                        "emb_model": parent.subagents.embedding_model
+                        or parent.emb_model,
                     }
                 )
             )
@@ -1669,9 +1781,9 @@ class AgentRuntime:
                 child_config,
                 cached_mcp_tool_specs,
             )
-            # Reserve both the name and capacity before yielding. Process
-            # initialization runs outside the shared lock, so independent
-            # starts and message routing can proceed concurrently.
+            # Reserve the name, capacity and first delivery together. Process
+            # initialization runs outside the lock so other agents can start
+            # and receive messages concurrently.
             hierarchy[child_path] = runtime_id
             self._dynamic_runtime_ids.add(runtime_id)
             self._runtime_paths[runtime_id] = child_path
@@ -1682,6 +1794,10 @@ class AgentRuntime:
                 name=f"ursa-start-agent-{child_path}",
             )
             self._subagent_start_tasks[runtime_id] = startup
+            if message is not None:
+                self._accept_message_target(
+                    parent_path, runtime_id, child_path, message, callbacks
+                )
         try:
             await startup
         except asyncio.CancelledError:
@@ -1696,13 +1812,26 @@ class AgentRuntime:
             raise ValueError(
                 f"Subagent {child_path!r} was stopped during startup"
             ) from None
-        return child_path
+        except AgentRuntimeError as exc:
+            # Supervisor errors identify runners by ID. Tools only speak paths.
+            raise RuntimeError(
+                str(exc).replace(runtime_id, child_path)
+            ) from None
+        return runtime_id, child_path
 
     async def _start_reserved_subagent(self, runtime_id: str) -> None:
         """Start a reserved child, rolling back a failure or cancellation."""
         startup = asyncio.current_task()
         try:
             await self._manager.start_agent(runtime_id)
+            root_id = self._runtime_roots[runtime_id]
+            path = self._runtime_paths[runtime_id]
+            if self._closed or self._is_stopping_path(root_id, path):
+                raise asyncio.CancelledError
+            # The assignment gets its own turn. Later arrivals stay buffered
+            # for wait_for or the next turn, just as for any busy recipient.
+            if queued := self._buffered_agent_messages.get(runtime_id):
+                self._schedule_message_target(queued.popleft())
         except BaseException:
             await self._unregister_subagent(runtime_id, startup=startup)
             raise
@@ -1722,19 +1851,35 @@ class AgentRuntime:
                 return
             if runtime_id not in self._dynamic_runtime_ids:
                 return
-            root_id = self._runtime_roots[runtime_id]
-            path = self._runtime_paths[runtime_id]
             try:
                 await self._manager.unregister(runtime_id, force=True)
             finally:
                 async with self._hierarchy_lock:
-                    hierarchy = self._hierarchies.get(root_id, {})
-                    if hierarchy.get(path) == runtime_id:
-                        hierarchy.pop(path, None)
-                    self._dynamic_runtime_ids.discard(runtime_id)
-                    self._runtime_paths.pop(runtime_id, None)
-                    self._runtime_roots.pop(runtime_id, None)
-                    self._runtime_agent_names.pop(runtime_id, None)
+                    self._forget_subagent(runtime_id)
+
+    def _forget_subagent(self, runtime_id: str) -> None:
+        """Release deliveries and waits on both startup failure and stop."""
+        path = self._runtime_paths.pop(runtime_id, None)
+        if path is None:
+            return
+        root_id = self._runtime_roots.pop(runtime_id)
+        hierarchy = self._hierarchies.get(root_id, {})
+        if hierarchy.get(path) == runtime_id:
+            hierarchy.pop(path)
+        self._dynamic_runtime_ids.discard(runtime_id)
+        self._runtime_agent_names.pop(runtime_id, None)
+        self._agent_configs.pop(runtime_id, None)
+        self._working_counts.pop(runtime_id, None)
+        # Only interrupt the stopped agent's own waits. Other callers
+        # recheck their targets, including wait_all sets.
+        for waiter in self._wait_dependencies.pop(runtime_id, ()):
+            if not waiter.event.is_set():
+                waiter.delivery = f"Agent {path} was stopped."
+                waiter.event.set()
+        buffered = self._buffered_agent_messages.pop(runtime_id, ())
+        self._fail_buffered_messages(
+            tuple(buffered), RuntimeError(f"Agent {path!r} was stopped")
+        )
 
     async def _cancel_subagent_starts(
         self, runtime_ids: Sequence[str] | None = None
@@ -1758,21 +1903,6 @@ class AgentRuntime:
                 await self._unregister_subagent(runtime_id, startup=task)
             if self._subagent_start_tasks.get(runtime_id) is task:
                 self._subagent_start_tasks.pop(runtime_id, None)
-
-    def _resolve_subagent_type(self, requested: Any, inherited: str) -> str:
-        """Validate a host-selected child type, defaulting to the parent."""
-        if requested is None:
-            return inherited
-        if not isinstance(requested, str) or not requested.strip():
-            raise ValueError("Subagent agent_type must be a non-blank string")
-        selected = requested.strip()
-        if selected not in self.agents:
-            available = ", ".join(sorted(self.agents))
-            raise ValueError(
-                f"Unknown subagent agent_type {selected!r}; available types: "
-                f"{available}"
-            )
-        return selected
 
     def _resolve_active_path(self, path: str) -> tuple[str, str]:
         root_id = self._active_root_id
@@ -1830,63 +1960,109 @@ class AgentRuntime:
             method = getattr(callback, method_name, None)
             if not callable(method):
                 continue
-            await maybe_await(method(*args, **kwargs))
+            # Older lifecycle hooks accepted only a path and success flag.
+            options = kwargs
+            if "message_id" in kwargs:
+                parameters = inspect.signature(method).parameters
+                if not any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD
+                    for p in parameters.values()
+                ):
+                    options = {
+                        k: v for k, v in kwargs.items() if k in parameters
+                    }
+            await maybe_await(method(*args, **options))
+
+    def agent_config(self, path: str = "root") -> UrsaConfig:
+        """Return display configuration for the selected member of the active hierarchy."""
+        thread_id = self.active_agent_thread_id(path)
+        return self._agent_configs.get(thread_id or "", self.config)
 
     async def reconfigure_model(
-        self, model_name: str, inference_provider: str | None
+        self,
+        model_name: str,
+        inference_provider: str | None,
+        *,
+        path: str = "root",
     ) -> None:
+        current = self.agent_config(path)
         candidate = ChatModelConfig(
             model=model_name,
             inference_provider=inference_provider,
-            max_completion_tokens=self.config.llm_model.max_completion_tokens,
+            max_completion_tokens=current.llm_model.max_completion_tokens,
         )
-        await self.reconfigure_models(candidate, self.config.emb_model)
+        await self.reconfigure_models(candidate, current.emb_model, path=path)
 
     async def reconfigure_models(
         self,
         chat_config: ChatModelConfig,
         embedding_config: EmbModelConfig | None,
+        *,
+        path: str = "root",
     ) -> None:
-        async with self._operation_lock:
-            candidate = self.config.model_copy(
-                update={
-                    "llm_model": chat_config,
-                    "emb_model": embedding_config,
-                }
+        """Apply a model change to one runner, retaining its thread and hierarchy."""
+        async with self._model_lock:
+            # A manager request can finish after its caller is cancelled. Keep the
+            # host configuration and the runner in sync before releasing the lock.
+            change = asyncio.create_task(
+                self._apply_models(path, chat_config, embedding_config)
             )
-            resolved = _resolve_host_secrets(candidate)
-            self._stopping_subtrees.update(
-                (root_id, "root") for root_id in self._hierarchies
+            try:
+                await asyncio.shield(change)
+            except asyncio.CancelledError:
+                await change
+                raise
+
+    async def _apply_models(
+        self,
+        path: str,
+        chat_config: ChatModelConfig,
+        embedding_config: EmbModelConfig | None,
+    ) -> None:
+        if self._closed:
+            raise RuntimeError("Agent runtime is closed")
+        if self._active_root_id is None and path == "root":
+            # The model picker is available before the first chat turn.
+            runtime_id = (
+                self.agents["chat"].runtime_id
+                if "chat" in self._registered
+                else None
             )
-            await self._cancel_subagent_starts()
-            await self._cancel_background_tasks(self._background_agent_tasks)
-            await self._cancel_background_tasks(self._background_teardown_tasks)
-            await self._unregister_owned_agents()
-            self._runtime_paths.clear()
-            self._runtime_roots.clear()
-            self._runtime_agent_names.clear()
-            self._hierarchies.clear()
-            self._working_counts.clear()
-            self._fail_all_buffered_messages(
-                RuntimeError("Agent runtime was reconfigured")
+        else:
+            runtime_id, path = self._resolve_active_path(path)
+        current = self._agent_configs[runtime_id] if runtime_id else self.config
+        candidate = _resolve_model_config(
+            current.model_copy(
+                update={"llm_model": chat_config, "emb_model": embedding_config}
             )
-            self._wake_all_waiters()
-            self._stopping_subtrees.clear()
-            self._active_root_id = None
-            self._active_agent_ready.clear()
-            self._mcp_tool_specs = None
-            self._mcp_tool_specs_fingerprint = None
-            self.config = resolved
-            self.inference_provider = chat_config.inference_provider
+        )
+        if runtime_id is not None:
+            payload = self._runner_payload(
+                runtime_id,
+                self._runtime_agent_names[runtime_id],
+                path,
+                candidate,
+                None if path == "root" else self._cached_mcp_tool_specs(),
+            )
+            await self._manager.reconfigure_agent(runtime_id, payload)
+            if runtime_id not in self._runtime_paths:
+                raise RuntimeError(f"Agent {path!r} was stopped")
+            self._agent_configs[runtime_id] = candidate
+        if path == "root":
+            self.config = candidate
+            self.inference_provider = candidate.llm_model.inference_provider
             self.embedding_inference_provider = (
-                embedding_config.inference_provider
-                if embedding_config
+                candidate.emb_model.inference_provider
+                if candidate.emb_model
                 else None
             )
 
     async def aclose(self) -> None:
         task = self._close_task
         if task is None:
+            # A launch may be holding the operation lock needed for shutdown.
+            for task in self._root_tasks:
+                task.cancel()
             task = asyncio.create_task(self._aclose_once())
             self._close_task = task
         await asyncio.shield(task)

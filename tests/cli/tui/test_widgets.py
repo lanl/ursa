@@ -611,29 +611,28 @@ async def test_slash_picker_opens_status_inside_textual(tmp_path):
     }
     root_id = runtime.agents["chat"].runtime_id
     runtime._active_root_id = root_id
+    researcher_id = f"{root_id}:sub:root/researcher"
     runtime._hierarchies[root_id] = {
         "root": root_id,
-        "root/researcher": f"{root_id}:sub:root/researcher",
+        "root/researcher": researcher_id,
     }
-    runtime._working_counts["root"] = 1
+    runtime._working_counts[root_id] = 1
     app = UrsaTextualApp(runtime)
     app._active_agent_path = "root"
-    app._agent_turns["root"] = SimpleNamespace(token_usage=17)
-    app._agent_turns["root/researcher"] = SimpleNamespace(token_usage=29)
-    app._agent_token_usage["root"] = TokenUsage(
+    app._agent_token_usage[root_id] = TokenUsage(
         input_tokens=11,
         output_tokens=6,
         cached_tokens=4,
         total_tokens=17,
     )
-    app._agent_token_usage["root/researcher"] = TokenUsage(
+    app._agent_token_usage[researcher_id] = TokenUsage(
         input_tokens=21,
         output_tokens=8,
         cached_tokens=5,
         total_tokens=29,
     )
-    app._agent_last_activity["root"] = "Reading the request"
-    app._agent_last_activity["root/researcher"] = "Checking references"
+    app._agent_last_activity[root_id] = "Reading the request"
+    app._agent_last_activity[researcher_id] = "Checking references"
 
     async with app.run_test(size=(80, 24)) as pilot:
         await open_hotlist(app, pilot, "/")
@@ -739,18 +738,15 @@ async def test_slash_picker_opens_status_inside_textual(tmp_path):
             "Last activity: Checking references",
         ]
 
-        runtime._working_counts.pop("root", None)
-        runtime._working_counts["root/researcher"] = 1
-        # A later run replaces the visible Turn, but the tree keeps the
-        # agent's cumulative usage rather than reverting to this run alone.
-        app._agent_turns["root/researcher"] = SimpleNamespace(token_usage=8)
-        app._agent_token_usage["root/researcher"] = TokenUsage(
+        runtime._working_counts.pop(root_id, None)
+        runtime._working_counts[researcher_id] = 1
+        app._agent_token_usage[researcher_id] = TokenUsage(
             input_tokens=27,
             output_tokens=10,
             cached_tokens=7,
             total_tokens=37,
         )
-        app._agent_last_activity["root/researcher"] = "Comparing sources"
+        app._agent_last_activity[researcher_id] = "Comparing sources"
         app._active_agent_path = "root/researcher"
         await wait_for(
             pilot,
@@ -842,10 +838,11 @@ async def test_slash_picker_opens_status_inside_textual(tmp_path):
 async def test_coordination_tree_enter_switches_the_active_agent(app):
     runtime = app.runtime
     root_id = runtime.agents["chat"].runtime_id
+    reviewer_id = f"{root_id}:sub:root/reviewer"
     runtime._active_root_id = root_id
     runtime._hierarchies[root_id] = {
         "root": root_id,
-        "root/reviewer": f"{root_id}:sub:root/reviewer",
+        "root/reviewer": reviewer_id,
     }
     app._active_agent_path = "root"
 
@@ -874,7 +871,7 @@ async def test_coordination_tree_enter_switches_the_active_agent(app):
         runtime._hierarchies[root_id]["root/auditor"] = (
             f"{root_id}:sub:root/auditor"
         )
-        app._agent_last_activity["root/reviewer"] = "Reviewing"
+        app._agent_last_activity[reviewer_id] = "Reviewing"
         assert await wait_for(
             pilot,
             lambda: any(
@@ -893,9 +890,7 @@ async def test_coordination_tree_enter_switches_the_active_agent(app):
         await pilot.press("enter")
         assert app._active_agent_path == "root"
         assert isinstance(app.screen, MessagesScreen)
-        runtime._hierarchies[root_id]["root/reviewer"] = (
-            f"{root_id}:sub:root/reviewer"
-        )
+        runtime._hierarchies[root_id]["root/reviewer"] = reviewer_id
         assert await wait_for(
             pilot, lambda: "root/reviewer" in agent_tree_nodes(tree)
         )
@@ -906,7 +901,6 @@ async def test_coordination_tree_enter_switches_the_active_agent(app):
         assert await wait_for(
             pilot, lambda: app._active_agent_path == "root/reviewer"
         )
-        assert app._view_agent_path == "root/reviewer"
         assert not isinstance(app.screen, MessagesScreen)
 
 

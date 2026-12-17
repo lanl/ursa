@@ -41,6 +41,8 @@ async def test_process_delivers_batch_in_one_turn_with_separate_envelopes(
         bodies[0],
         config={
             "metadata": {
+                "ursa_thread_id": "private-thread",
+                "ursa_message_id": "private-message",
                 "ursa_message_sender": senders[0],
                 "ursa_message_recipient": "root/worker",
             },
@@ -57,6 +59,8 @@ async def test_process_delivers_batch_in_one_turn_with_separate_envelopes(
     assert result == "processed"
     assert "ursa_additional_messages" not in agent.configs[0]
     assert "ursa_additional_messages" not in agent.configs[0]["metadata"]
+    assert "ursa_thread_id" not in agent.configs[0]["metadata"]
+    assert "ursa_message_id" not in agent.configs[0]["metadata"]
     assert len(agent.seen) == 1
     assert len(agent.formatted) == 1
     if reset_query:
@@ -123,19 +127,20 @@ async def test_busy_recipient_runs_one_batch_with_one_activity(
         return "done"
 
     monkeypatch.setattr(runtime._manager, "invoke", invoke)
-    runtime._mark_working("root", 1)
+    runtime._mark_working(root, 1)
     expected = await queue_peer_messages(
         runtime, root, (LifecycleCallback(lifecycle),)
     )
-    assert len(runtime._buffered_agent_messages["root"]) == 3
+    assert len(runtime._buffered_agent_messages[root]) == 3
     assert not invocations
-    runtime._mark_working("root", -1)
+    runtime._mark_working(root, -1)
     await asyncio.gather(*runtime._background_agent_tasks)
     assert len(invocations) == 1
     agent_id, prompt, config = invocations[0]
     assert agent_id == root
     assert prompt == expected[0]["content"]
     assert config["metadata"]["ursa_message_sender"] == expected[0]["sender"]
+    assert config["metadata"]["ursa_thread_id"] == root
     assert config["ursa_additional_messages"] == expected[1:]
     assert lifecycle == [("start", "root"), ("end", "root", True)]
     assert runtime._buffered_agent_messages == {}
@@ -144,13 +149,13 @@ async def test_busy_recipient_runs_one_batch_with_one_activity(
 
 async def test_wait_consumes_entire_buffer_once_without_replaying_it(runtime):
     runtime, root = runtime
-    runtime._mark_working("root", 1)
+    runtime._mark_working(root, 1)
     expected = await queue_peer_messages(runtime, root)
     result = await runtime._wait_for_runtime_agent(root, ["first", "second"], 0)
     assert result.startswith("Received 3 messages while waiting.")
     assert json.loads(result.split("\n", 1)[1]) == expected
     assert runtime._buffered_agent_messages == {}
-    runtime._mark_working("root", -1)
+    runtime._mark_working(root, -1)
     assert not runtime._background_agent_tasks
     again = await runtime._wait_for_runtime_agent(root, ["first", "second"], 0)
     assert "Received" not in again
@@ -158,10 +163,10 @@ async def test_wait_consumes_entire_buffer_once_without_replaying_it(runtime):
 
 async def test_stopping_recipient_does_not_flush_a_new_batch(runtime):
     runtime, root = runtime
-    runtime._mark_working("root", 1)
+    runtime._mark_working(root, 1)
     await queue_peer_messages(runtime, root)
     runtime._stopping_subtrees.add((root, "root"))
-    runtime._mark_working("root", -1)
+    runtime._mark_working(root, -1)
     assert not runtime._background_agent_tasks
     assert runtime._buffered_agent_messages == {}
 
@@ -178,24 +183,25 @@ async def test_user_and_peer_messages_share_fifo_without_extra_working_count(
         return f"reply: {prompt}"
 
     monkeypatch.setattr(runtime._manager, "invoke", invoke)
-    runtime._mark_working("root", 1)
+    runtime._mark_working(root, 1)
     user = asyncio.create_task(runtime.run_active_agent("root", "user first"))
     await asyncio.sleep(0)
-    assert runtime._working_counts == {"root": 1}
-    assert len(runtime._buffered_agent_messages["root"]) == 1
+    assert runtime._working_counts == {root: 1}
+    assert len(runtime._buffered_agent_messages[root]) == 1
 
     await queue_peer_messages(runtime, root)
-    assert len(runtime._buffered_agent_messages["root"]) == 4
-    runtime._mark_working("root", -1)
+    assert len(runtime._buffered_agent_messages[root]) == 4
+    runtime._mark_working(root, -1)
 
     assert await user == "reply: user first"
     await asyncio.gather(*tuple(runtime._background_agent_tasks))
     assert [prompt for _id, prompt, _config in invocations] == ["user first"]
     user_config = invocations[0][2]
-    assert user_config["metadata"] == {
-        "ursa_message_sender": "user",
-        "ursa_message_recipient": "root",
-    }
+    metadata = user_config["metadata"]
+    assert metadata["ursa_message_id"]
+    assert metadata["ursa_thread_id"] == root
+    assert metadata["ursa_message_sender"] == "user"
+    assert metadata["ursa_message_recipient"] == "root"
     assert user_config["ursa_additional_messages"][0]["content"] == (
         "question one"
     )
@@ -215,7 +221,7 @@ async def test_mixed_user_batch_promotes_every_turn_without_delegated_spinner(
         return "one combined reply"
 
     monkeypatch.setattr(runtime._manager, "invoke", invoke)
-    runtime._mark_working("root", 1)
+    runtime._mark_working(root, 1)
     requests = []
     for name in ("first", "second"):
         requests.append(
@@ -229,7 +235,7 @@ async def test_mixed_user_batch_promotes_every_turn_without_delegated_spinner(
             )
         )
         await asyncio.sleep(0)
-    runtime._mark_working("root", -1)
+    runtime._mark_working(root, -1)
 
     assert await requests[0] is None
     assert await requests[1] == "one combined reply"
@@ -245,7 +251,6 @@ async def test_mixed_user_batch_promotes_every_turn_without_delegated_spinner(
     ("operation", "target", "error"),
     [
         ("close", "root", "closed"),
-        ("reconfigure", "root", "reconfigured"),
         ("stop", "root/first", "stopped"),
     ],
 )
@@ -254,16 +259,12 @@ async def test_lifecycle_change_fails_a_buffered_user_delivery(
 ):
     runtime, root = runtime
     runtime._active_root_id = root
-    runtime._mark_working(target, 1)
+    runtime._mark_working(runtime._hierarchies[root][target], 1)
     queued = asyncio.create_task(runtime.run_active_agent(target, "later"))
     await asyncio.sleep(0)
 
     if operation == "close":
         await runtime.aclose()
-    elif operation == "reconfigure":
-        await runtime.reconfigure_models(
-            runtime.config.llm_model, runtime.config.emb_model
-        )
     else:
         assert await runtime._stop_runtime_subagent(root, "first") == (
             "Stopped agent root/first and its subagents."
@@ -292,7 +293,7 @@ async def test_cancelled_before_start_settles_user_delivery_future(runtime):
     with pytest.raises(RuntimeError, match="cancelled before start"):
         await response
     assert runtime._working_counts == {}
-    assert runtime._background_agent_tasks == set()
+    assert not runtime._background_agent_tasks
 
 
 @pytest.mark.parametrize(

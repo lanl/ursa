@@ -15,6 +15,7 @@ class FakeAgent:
 
 class FakeHITL:
     model = SimpleNamespace(model_name="test-model")
+    thread_id = "test-thread"
     embedding = None
     group = "default"
     agent_name = None

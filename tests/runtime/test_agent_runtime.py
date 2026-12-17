@@ -16,10 +16,14 @@ from tests.runtime.fixtures import runtime_request, set_hierarchy, spawn_managed
 from ursa.runtime import (
     AgentContext,
     AgentInvocationError,
+    AgentManager,
     AgentProcessExitedError,
     AgentRuntime,
     AgentSpec,
+    AgentStatus,
+    RuntimeConfig,
 )
+from ursa.runtime.agent_runtime import _UrsaProcessAgent
 
 pytestmark = pytest.mark.process_integration
 
@@ -111,6 +115,59 @@ async def test_kill_interrupts_an_active_runtime_invocation(
     )
     with pytest.raises(AgentProcessExitedError, match="stopped"):
         await invocation
+
+
+@pytest.mark.parametrize(
+    "target, initial",
+    [("root", True), ("root", False), ("root/reviewer", False)],
+)
+async def test_killing_one_thread_preserves_the_hierarchy_and_last_turn(
+    runtime_factory, monkeypatch, target, initial
+):
+    monkeypatch.setattr(
+        "ursa.runtime.agent_runtime.validate_model_provider", lambda *_: None
+    )
+    invoke = _UrsaProcessAgent.ainvoke
+
+    async def block_turn(self, inputs, config=None):
+        if inputs == "block":
+            await self.context.send_message("host", "started")
+            await asyncio.Event().wait()
+        return await invoke(self, inputs, config)
+
+    monkeypatch.setattr(_UrsaProcessAgent, "ainvoke", block_turn)
+    runtime, manager = runtime_factory(
+        manager=AgentManager(runtime=RuntimeConfig(backend="thread"))
+    )
+    assert await runtime.run_agent("chat", "initial") == "ok"
+    await spawn_managed(runtime, "root/reviewer", "initial")
+    await spawn_managed(runtime, "root/peer", "initial")
+    await _wait_for_background_agent_tasks(runtime)
+    before = {row.path: row.thread_id for row in runtime.hierarchy_status()}
+    thread_id = before[target]
+    committed = (await manager.snapshot(thread_id)).state
+    operation = (
+        runtime.run_agent("chat", "block")
+        if initial
+        else runtime.run_active_agent(target, "block")
+    )
+    turn = asyncio.create_task(operation)
+    assert (await manager.receive_message(timeout=5)).sender == thread_id
+    await asyncio.wait_for(runtime.kill_agent_thread(thread_id), 5)
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+
+    assert before == {
+        row.path: row.thread_id for row in runtime.hierarchy_status()
+    }
+    for path, identity in before.items():
+        snapshot = await manager.snapshot(identity)
+        if path == target:
+            assert snapshot.status is AgentStatus.STOPPED
+            assert snapshot.state == committed
+        else:
+            assert snapshot.status is AgentStatus.READY
+    assert await runtime.run_active_agent(target, "resume") == "ok"
 
 
 async def test_agent_runtime_runs_cli_agent_outside_host_process(
@@ -223,12 +280,15 @@ async def test_hierarchy_shares_checkpoint_file_with_distinct_threads(
         for runtime_id in (root.runtime_id, reviewer_id, critic_id)
     ]
     assert [config.agent_name for config in configs] == [agent_name] * 3
-    assert [config.thread_id for config in configs] == [
-        root_thread,
-        f"{root_thread}:root/reviewer",
-        f"{root_thread}:root/reviewer/critic",
-    ]
+    assert root.runtime_id == root_thread
+    ids = [root.runtime_id, reviewer_id, critic_id]
+    assert len(set(ids)) == 3
+    assert [config.thread_id for config in configs] == ids
     await _wait_for_background_agent_tasks(runtime)
+    await runtime.reconfigure_model(
+        "fake:replacement", None, path="root/reviewer"
+    )
+    assert await runtime.run_active_agent("root/reviewer", "Follow up") == "ok"
     assert checkpoint_path.is_file()
 
     with sqlite3.connect(checkpoint_path) as connection:
@@ -238,27 +298,25 @@ async def test_hierarchy_shares_checkpoint_file_with_distinct_threads(
                 "SELECT DISTINCT thread_id FROM checkpoints"
             )
         }
-    assert threads == {
-        root_thread,
-        f"{root_thread}:root/reviewer",
-        f"{root_thread}:root/reviewer/critic",
-    }
+    assert threads == set(ids)
 
 
+@pytest.mark.parametrize("agent_type", ["chat", "execute"])
 async def test_subagent_model_usage_callbacks_keep_recipient_metadata(
-    runtime_factory,
+    runtime_factory, agent_type
 ) -> None:
     """Token callbacks from a child remain attributable to that child."""
     recipients: list[str | None] = []
+    phases: set[str] = set()
+    threads: set[str] = set()
     messages: list[tuple[str, tuple[str, ...], str]] = []
 
     class Callback:
-        async def on_llm_end(self, _response, *, metadata=None, **_kwargs):
-            recipients.append(
-                metadata.get("ursa_message_recipient")
-                if isinstance(metadata, dict)
-                else None
-            )
+        async def on_llm_end(self, _response, *, metadata, tags=(), **_kwargs):
+            phases.update(tags)
+            recipients.append(metadata.get("ursa_message_recipient"))
+            if thread_id := metadata.get("ursa_thread_id"):
+                threads.add(thread_id)
 
         async def on_hierarchy_message(self, sender, targets, message) -> None:
             messages.append((sender, tuple(targets), message))
@@ -271,14 +329,17 @@ async def test_subagent_model_usage_callbacks_keep_recipient_metadata(
         "spawn",
         callbacks=(Callback(),),
         name="reviewer",
+        agent_type=agent_type,
         message="Review this.",
     )
 
     assert result["path"] == "root/reviewer"
     assert result["response"] == "Message queued for root/reviewer."
     await _wait_for_background_agent_tasks(runtime)
-    assert recipients
     assert set(recipients) == {"root/reviewer"}
+    assert threads == {runtime._hierarchies[root.runtime_id]["root/reviewer"]}
+    if agent_type == "execute":
+        assert {"agent", "recap"} <= phases
     assert messages == [
         ("root", ("root/reviewer",), "Review this."),
     ]
@@ -320,30 +381,46 @@ async def test_subagent_model_usage_callbacks_keep_recipient_metadata(
 
 async def test_host_selects_requested_subagent_type(runtime_factory) -> None:
     runtime, manager = runtime_factory(
-        fork=True, agent_config={"plan": {"max_reflection_steps": 7}}
+        fork=True, agent_config={"execute": {"messages_to_keep": 7}}
     )
     root = await runtime.get_agent("chat")
     child_id = await spawn_managed(
-        runtime, "root/planner", "Create a plan.", "plan"
+        runtime, "root/worker", "Execute a plan.", "execute"
     )
     child_spec = manager._entry(child_id).spec.config
-    assert child_spec["agent_name"] == "plan"
-    assert runtime._runtime_agent_names[child_id] == "plan"
+    assert child_spec["agent_name"] == "execute"
+    assert runtime._runtime_agent_names[child_id] == "execute"
     assert child_spec["ursa_config"].agent_config == {
-        "plan": {"max_reflection_steps": 7}
+        "execute": {"messages_to_keep": 7}
     }
+    tools = await manager.call(child_id, "describe_tools")
+    assert {"spawn_agent", "send_message"} <= {tool["name"] for tool in tools}
+    descendant = await spawn_managed(runtime, "root/worker/helper", "Help.")
+    assert runtime._runtime_agent_names[descendant] == "execute"
 
-    with pytest.raises(
-        AgentInvocationError, match="Unknown subagent agent_type 'missing'"
-    ):
-        await manager.call(
-            root.runtime_id,
-            "spawn_subagent",
-            "unknown",
-            "This must not start.",
-            "missing",
-        )
+    for invalid in ("plan", "missing"):
+        with pytest.raises(
+            AgentInvocationError, match="Unknown subagent agent_type"
+        ):
+            await manager.call(
+                root.runtime_id,
+                "spawn_subagent",
+                "unknown",
+                "This must not start.",
+                invalid,
+            )
     assert "root/unknown" not in runtime._hierarchies[root.runtime_id]
+
+
+async def test_host_rejects_inherited_non_messaging_type(runtime_factory):
+    runtime, _ = runtime_factory()
+    await runtime._ensure_registered("plan")
+    planner = runtime.agents["plan"].runtime_id
+    with pytest.raises(ValueError, match="Unknown subagent agent_type 'plan'"):
+        await runtime_request(
+            runtime, planner, "spawn", name="worker", message="Help."
+        )
+    assert runtime._hierarchies[planner] == {"root": planner}
 
 
 async def test_subagent_limit_is_a_recoverable_runtime_tool_error(
@@ -398,23 +475,17 @@ async def test_host_spawn_returns_before_initial_task_finishes(
     runtime_factory, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runtime, manager = runtime_factory()
-    root_id, worker_id = "root-id", "worker-id"
-    set_hierarchy(runtime, {root_id: "root"})
-    runtime._runtime_agent_names[root_id] = "chat"
+    await runtime._ensure_registered("chat")
+    root_id = runtime.agents["chat"].runtime_id
     started = asyncio.Event()
     release = asyncio.Event()
-
-    async def spawn(_parent_id, _name, _agent_type=None):
-        set_hierarchy(runtime, {root_id: "root", worker_id: "root/worker"})
-        runtime._runtime_agent_names[worker_id] = "chat"
-        return "root/worker"
 
     async def invoke(*_args, **_kwargs):
         started.set()
         await release.wait()
         return "finished"
 
-    monkeypatch.setattr(runtime, "_spawn_runtime_subagent", spawn)
+    monkeypatch.setattr(manager, "start_agent", AsyncMock())
     monkeypatch.setattr(manager, "invoke", invoke)
     try:
         result = await runtime_request(
@@ -426,7 +497,8 @@ async def test_host_spawn_returns_before_initial_task_finishes(
             "path": "root/worker",
             "response": "Message queued for root/worker.",
         }
-        assert runtime._working_counts == {"root/worker": 1}
+        worker_id = runtime._hierarchies[root_id]["root/worker"]
+        assert runtime._working_counts == {worker_id: 1}
         assert not release.is_set()
 
         release.set()
@@ -493,10 +565,7 @@ async def test_host_preflights_batched_agent_messages_before_any_delivery(
             {"result": "Message queued for root/reviewer."},
             {"result": "Message queued for root/analyst."},
         ]
-        assert runtime._working_counts == {
-            "root/reviewer": 1,
-            "root/analyst": 1,
-        }
+        assert runtime._working_counts == {reviewer_id: 1, analyst_id: 1}
         await asyncio.wait_for(started.wait(), timeout=1)
         assert messages == [
             (
@@ -609,16 +678,16 @@ async def test_message_reaches_managed_wait_without_duplicate_invocation(
     child_id = await spawn_managed(runtime, child_path, "long task")
     await _wait_for_background_agent_tasks(runtime)
     runtime._active_root_id = root.runtime_id
-    runtime._mark_working(child_path, 1)
+    runtime._mark_working(child_id, 1)
     if buffered:
-        runtime._mark_working("root", 1)
+        runtime._mark_working(root.runtime_id, 1)
         assert (
             await runtime_request(
                 runtime, child_id, "invoke", target="root", message=message
             )
             == "Message queued for root."
         )
-        assert len(runtime._buffered_agent_messages["root"]) == 1
+        assert len(runtime._buffered_agent_messages[root.runtime_id]) == 1
         assert not runtime._background_agent_tasks
 
     wait = asyncio.create_task(
@@ -626,9 +695,9 @@ async def test_message_reaches_managed_wait_without_duplicate_invocation(
     )
     if not buffered:
         async with asyncio.timeout(1):
-            while not runtime._wait_dependencies.get("root"):
+            while not runtime._wait_dependencies.get(root.runtime_id):
                 await asyncio.sleep(0.01)
-        assert runtime._wait_dependencies.get("root")
+        assert runtime._wait_dependencies.get(root.runtime_id)
         # Delivery is consumed by the existing turn, with no separate reply.
         assert await runtime.run_active_agent("root", message) is None
     assert await wait == (
@@ -639,46 +708,55 @@ async def test_message_reaches_managed_wait_without_duplicate_invocation(
     assert runtime._buffered_agent_messages == {}
     assert not runtime._background_agent_tasks
     if buffered:
-        runtime._mark_working("root", -1)
-    runtime._mark_working(child_path, -1)
+        runtime._mark_working(root.runtime_id, -1)
+    runtime._mark_working(child_id, -1)
     assert (await manager.snapshot(root.runtime_id)).status.value == "ready"
 
 
-async def test_agent_message_emits_one_activity_lifecycle(
-    runtime_factory,
-) -> None:
-    """One routed message produces exactly one progress lifecycle."""
-    runtime, manager = runtime_factory(fork=True)
-    lifecycle: list[tuple[str, str, bool | None]] = []
+async def test_agent_message_emits_one_activity_lifecycle(runtime_factory):
+    """Each delayed reply uses the same IDs for progress and model callbacks."""
+    runtime, _ = runtime_factory(fork=True)
+    root = await runtime.get_agent("chat")
+    child_id = await spawn_managed(runtime, "root/worker", "initial task")
+    await _wait_for_background_agent_tasks(runtime)
+    events = []
 
     class Callback:
-        async def on_agent_message_start(self, path: str, **_kwargs) -> None:
-            lifecycle.append(("start", path, None))
+        async def on_agent_message_start(self, path, *, thread_id, message_id):
+            events.append(("start", path, thread_id, message_id))
+
+        async def on_llm_end(self, response, *, metadata, **kwargs):
+            events.append((
+                "model",
+                metadata["ursa_message_recipient"],
+                metadata["ursa_thread_id"],
+                metadata["ursa_message_id"],
+            ))
 
         async def on_agent_message_end(
-            self, path: str, *, succeeded: bool, **_kwargs
-        ) -> None:
-            lifecycle.append(("end", path, succeeded))
+            self, path, *, thread_id, message_id, succeeded
+        ):
+            assert succeeded
+            events.append(("end", path, thread_id, message_id))
 
-    root = await runtime.get_agent("chat")
-    child_path = "root/worker"
-    await spawn_managed(runtime, child_path, "initial task")
-    await _wait_for_background_agent_tasks(runtime)
-    assert (
-        await runtime_request(
+    callback = Callback()
+    for reply in ("first", "second"):
+        result = await runtime_request(
             runtime,
-            root.runtime_id,
+            child_id,
             "invoke",
-            callbacks=(Callback(),),
-            target=child_path,
-            message="follow-up",
+            callbacks=(callback,),
+            target="root",
+            message=reply,
         )
-        == f"Message queued for {child_path}."
-    )
-    await _wait_for_background_agent_tasks(runtime)
-    assert lifecycle == [
-        ("start", child_path, None),
-        ("end", child_path, True),
+        assert result == "Message queued for root."
+        await _wait_for_background_agent_tasks(runtime)
+    ids = [message_id for phase, _, _, message_id in events if phase == "start"]
+    assert len(ids) == len(set(ids)) == 2
+    assert events == [
+        (phase, "root", root.runtime_id, message_id)
+        for message_id in ids
+        for phase in ("start", "model", "end")
     ]
 
 
@@ -756,9 +834,7 @@ async def test_runner_config_contains_only_host_materialized_secrets(
         },
     )
     assert runtime.config.llm_model.api_key == SecretStr("model-secret")
-    assert runtime.config.mcp_servers["tools"].headers == {
-        "Authorization": "Bearer mcp-secret"
-    }
+    assert "mcp-secret" not in runtime.config.model_dump_json()
 
     await runtime._ensure_registered("chat")
     runtime_id = runtime.agents["chat"].runtime_id

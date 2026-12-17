@@ -31,7 +31,7 @@ class TextualEventHandler(AsyncCallbackHandler):
     def __init__(self, app: UrsaTextualApp, turn: Turn) -> None:
         self.app = app
         self.turn = turn
-        self.tools: dict[Any, dict[str, Any]] = {}
+        self.tools: dict[Any, tuple[Turn, dict[str, Any]]] = {}
         self.delegated_turns: dict[str, Turn] = {}
 
     async def _on_ui(self, method, *args, **kwargs):
@@ -40,25 +40,28 @@ class TextualEventHandler(AsyncCallbackHandler):
             return await method(*args, **kwargs)
         return self.app.call_from_thread(method, *args, **kwargs)
 
-    @staticmethod
-    def _agent_path(metadata: Any) -> str | None:
+    async def _event_turn(self, metadata: Any) -> Turn:
+        """Delegated events may outlive the user turn that created this handler."""
         if not isinstance(metadata, Mapping):
-            return None
+            return self.turn
         path = metadata.get("ursa_message_recipient")
-        return str(path) if path else None
+        thread_id = metadata.get("ursa_thread_id")
+        key = metadata.get("ursa_message_id") or thread_id or path
+        if key and (turn := self.delegated_turns.get(key)):
+            return turn
+        if not path:
+            return self.turn
+        return await self._on_ui(
+            self.app._turn_for_agent,
+            str(path),
+            self.turn,
+            thread_id=thread_id,
+        )
 
-    async def _emit(
-        self,
-        data: dict[str, Any],
-        *,
-        metadata: Any = None,
-    ) -> None:
+    async def _emit(self, turn: Turn, data: dict[str, Any]) -> None:
         """Apply callback data on Textual's event-loop thread."""
         data.setdefault("_received_at", monotonic())
-        agent_path = data.get("_agent_path") or self._agent_path(metadata)
-        if agent_path:
-            data["_agent_path"] = agent_path
-        await self._on_ui(self.app.add_agent_event, self.turn, agent_path, data)
+        await self._on_ui(self.app.add_turn_event, turn, data)
 
     async def _update_activity(
         self,
@@ -66,9 +69,10 @@ class TextualEventHandler(AsyncCallbackHandler):
         *,
         metadata: Any = None,
     ) -> None:
-        agent_path = self._agent_path(metadata)
         await self._on_ui(
-            self.app.update_agent_activity, self.turn, agent_path, message
+            self.app.update_agent_activity,
+            await self._event_turn(metadata),
+            message,
         )
 
     async def on_custom_event(
@@ -81,6 +85,7 @@ class TextualEventHandler(AsyncCallbackHandler):
         **_: Any,
     ) -> None:
         if name == DEFAULT_EVENT_NAME and isinstance(data, dict):
+            turn = await self._event_turn(metadata)
             data = dict(data)
             if data.get("tool") == "run_command" and run_id is not None:
                 # LangChain assigns custom events emitted inside a tool to the
@@ -100,14 +105,14 @@ class TextualEventHandler(AsyncCallbackHandler):
                         "failed",
                         "no changes made",
                     )):
-                        await self._emit(data, metadata=metadata)
+                        await self._emit(turn, data)
                     return
                 if any(
-                    pending.get("tool") == tool
-                    for pending in self.tools.values()
+                    owner is turn and pending.get("tool") == tool
+                    for owner, pending in self.tools.values()
                 ):
                     return
-            await self._emit(data, metadata=metadata)
+            await self._emit(turn, data)
 
     async def on_llm_start(
         self, *_: Any, metadata: Any = None, **__: Any
@@ -153,20 +158,24 @@ class TextualEventHandler(AsyncCallbackHandler):
         data["_run_id"] = str(run_id)
         if data["tool"] == "run_command":
             data["_command_id"] = data["_run_id"]
-        if agent_path := self._agent_path(metadata):
-            data["_agent_path"] = agent_path
+        turn = await self._event_turn(metadata)
         # Coordination inputs can contain large message bodies. They are
-        # persisted by the card, so retain only routing keys for the end event.
-        self.tools[run_id] = (
-            {
-                key: value
-                for key, value in data.items()
-                if key in {"tool", "_run_id", "_agent_path"}
-            }
+        # persisted by the card. Capture the turn because LangChain may omit
+        # metadata on end/error events.
+        pending = (
+            {"tool": data["tool"], "_run_id": data["_run_id"]}
             if data["tool"] in COORDINATION_TOOLS
             else data
         )
-        await self._emit(data, metadata=metadata)
+        self.tools[run_id] = turn, pending
+        await self._emit(turn, data)
+
+    async def _finish_tool(
+        self, run_id: Any, metadata: Any
+    ) -> tuple[Turn, dict[str, Any]]:
+        if pending := self.tools.pop(run_id, None):
+            return pending
+        return await self._event_turn(metadata), {"tool": "tool"}
 
     async def on_tool_end(
         self,
@@ -176,9 +185,7 @@ class TextualEventHandler(AsyncCallbackHandler):
         metadata: Any = None,
         **_: Any,
     ) -> None:
-        data = self.tools.pop(run_id, {"tool": "tool"})
-        if agent_path := self._agent_path(metadata):
-            data.setdefault("_agent_path", agent_path)
+        turn, data = await self._finish_tool(run_id, metadata)
         data = {**data, "phase": "end"}
         if isinstance(output, ToolMessage):
             data["result"] = output.content
@@ -188,7 +195,7 @@ class TextualEventHandler(AsyncCallbackHandler):
             data["result"] = output
         if data.get("tool") in FILE_TOOLS and Turn._file_outcome(data) is None:
             return
-        await self._emit(data)
+        await self._emit(turn, data)
 
     async def on_tool_error(
         self,
@@ -198,15 +205,16 @@ class TextualEventHandler(AsyncCallbackHandler):
         metadata: Any = None,
         **_: Any,
     ) -> None:
-        data = self.tools.pop(run_id, {"tool": "tool"})
-        if agent_path := self._agent_path(metadata):
-            data.setdefault("_agent_path", agent_path)
-        await self._emit({
-            **data,
-            "phase": "error",
-            "error": str(error),
-            "result": str(error),
-        })
+        turn, data = await self._finish_tool(run_id, metadata)
+        await self._emit(
+            turn,
+            {
+                **data,
+                "phase": "error",
+                "error": str(error),
+                "result": str(error),
+            },
+        )
 
     async def on_llm_end(
         self, response: Any, *, metadata: Any = None, **_: Any
@@ -216,10 +224,7 @@ class TextualEventHandler(AsyncCallbackHandler):
             await asyncio.to_thread(refresh_ollama_context, model)
         usage = _token_usage_breakdown(response)
         await self._on_ui(
-            self.app.add_agent_tokens,
-            self.turn,
-            self._agent_path(metadata),
-            usage,
+            self.app.add_agent_tokens, await self._event_turn(metadata), usage
         )
 
     async def on_agent_message_start(
@@ -227,13 +232,18 @@ class TextualEventHandler(AsyncCallbackHandler):
         agent_path: str,
         *,
         message_id: str | None = None,
+        thread_id: str | None = None,
     ) -> None:
         """Start the progress view for a delegated hierarchy message."""
         turn = await self._on_ui(
-            self.app.start_agent_activity, agent_path, message_id=message_id
+            self.app.start_agent_activity,
+            agent_path,
+            message_id=message_id,
+            thread_id=thread_id,
         )
-        if message_id is not None:
-            self.delegated_turns[message_id] = turn
+        # Older callers can omit the IDs. Keep the matched turn until the
+        # delivery ends, even if the same path is assigned to another agent.
+        self.delegated_turns[message_id or thread_id or agent_path] = turn
 
     async def on_agent_message_end(
         self,
@@ -241,19 +251,18 @@ class TextualEventHandler(AsyncCallbackHandler):
         *,
         succeeded: bool,
         message_id: str | None = None,
+        thread_id: str | None = None,
     ) -> None:
         """Finish the progress view for a delegated hierarchy message."""
-        turn = (
-            self.delegated_turns.pop(message_id, None)
-            if message_id is not None
-            else None
+        turn = self.delegated_turns.pop(
+            message_id or thread_id or agent_path, None
         )
+        if turn is None:
+            return
         await self._on_ui(
             self.app.finish_agent_activity,
-            self.turn,
-            agent_path,
+            turn,
             succeeded=succeeded,
-            turn=turn,
         )
 
     async def on_hierarchy_message(
