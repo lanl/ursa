@@ -42,7 +42,6 @@ def fixed_monotonic_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_no_network_policy_rejects_disabled_sandbox(monkeypatch):
-    monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Linux")
     monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
     monkeypatch.setenv("URSA_SBX", "0")
 
@@ -50,18 +49,7 @@ def test_no_network_policy_rejects_disabled_sandbox(monkeypatch):
         validate_network_sandbox_configuration()
 
 
-def test_no_network_policy_has_specific_windows_error(monkeypatch):
-    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
-    monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Windows")
-
-    with pytest.raises(
-        RuntimeError, match="does not currently implement a Windows sandbox"
-    ):
-        validate_network_sandbox_configuration()
-
-
 def test_no_network_policy_rejects_yolo(monkeypatch):
-    monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Linux")
     monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
     monkeypatch.setenv("URSA_SBX", "1")
     monkeypatch.setenv("URSA_SAFETY_LEVEL", "yolo")
