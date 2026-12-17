@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -30,6 +29,7 @@ from harbor.trial.network_policy import (
 from ursa.integrations.harbor.agent_layers import (
     agent_installer,
     build_agent_layer,
+    validate_install_timeout,
 )
 from ursa.integrations.harbor.singularity import (
     DockerfileSingularityEnvironment,
@@ -145,18 +145,16 @@ def _task_environments(
         tests = task.paths.step_tests_dir(step.name) if step else None
         return tests if tests and tests.exists() else task.paths.tests_dir
 
-    for index, (step, mode, config, plan) in enumerate(plans):
-        if mode == VerifierEnvironmentMode.SEPARATE:
-            if config is None or plan.verifier_env_baseline is None:
-                raise RuntimeError(
-                    "Separate verifier environment did not resolve"
-                )
+    # Harbor resolves an environment config only for separate verifiers
+    # and requires its baseline when building the trial network plan.
+    for index, (step, _, config, plan) in enumerate(plans):
+        if config is not None:
             environments.append(
                 _make_environment(
                     task,
                     environment_dir=verifier_dir(step),
                     task_env_config=config,
-                    network_policy=plan.verifier_env_baseline,
+                    network_policy=plan.verifier_phase_baseline,
                     phase_network_policies=[plan.verifier_phase],
                     suffix=f"verifier-{index}",
                     purpose=purpose,
@@ -187,13 +185,7 @@ async def prebuild_harbor_task(
     Each NAME[@VERSION] installer runs in a fresh disposable task environment.
     Only the completed install overlay survives; no inference or verification runs.
     """
-    if (
-        not math.isfinite(agent_install_timeout_sec)
-        or agent_install_timeout_sec <= 0
-    ):
-        raise ValueError(
-            "agent_install_timeout_sec must be positive and finite"
-        )
+    validate_install_timeout(agent_install_timeout_sec)
     installers = tuple(dict.fromkeys(agents))
     if agent_kwargs and len(installers) != 1:
         raise ValueError("Agent install kwargs require exactly one --agent")

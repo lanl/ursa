@@ -201,8 +201,6 @@ class UrsaHarborAgent(BaseInstalledAgent):
                     values = json.loads(value)
                 except json.JSONDecodeError as exc:
                     raise ValueError(message) from exc
-                if not isinstance(values, list):
-                    raise ValueError(message)
             else:
                 values = [value]
         else:
@@ -222,18 +220,15 @@ class UrsaHarborAgent(BaseInstalledAgent):
             return f"ursa-ai @ {checkout.as_uri()}"
         distribution = importlib.metadata.distribution("ursa-ai")
         direct_url = distribution.read_text("direct_url.json")
-        if direct_url:
-            provenance = json.loads(direct_url)
-            url = provenance.get("url")
-            if isinstance(url, str):
-                vcs = provenance.get("vcs_info", {})
-                if isinstance(vcs, dict) and isinstance(vcs.get("vcs"), str):
-                    revision = vcs.get("commit_id") or vcs.get(
-                        "requested_revision"
-                    )
-                    suffix = f"@{revision}" if revision else ""
-                    url = f"{vcs['vcs']}+{url}{suffix}"
-                return f"ursa-ai @ {url}"
+        provenance = json.loads(direct_url) if direct_url else {}
+        url = provenance.get("url")
+        if isinstance(url, str):
+            vcs = provenance.get("vcs_info", {})
+            if isinstance(vcs, dict) and isinstance(vcs.get("vcs"), str):
+                revision = vcs.get("commit_id") or vcs.get("requested_revision")
+                suffix = f"@{revision}" if revision else ""
+                url = f"{vcs['vcs']}+{url}{suffix}"
+            return f"ursa-ai @ {url}"
         return f"ursa-ai=={distribution.version}"
 
     @staticmethod
@@ -273,13 +268,14 @@ class UrsaHarborAgent(BaseInstalledAgent):
 
     @staticmethod
     def _merge_extras(*extra_groups: Sequence[str]) -> tuple[str, ...]:
-        extras: dict[str, None] = {}
-        for group in extra_groups:
-            for extra in group:
-                normalized = canonicalize_name(extra.strip())
-                if normalized:
-                    extras[normalized] = None
-        return tuple(extras)
+        # Both the parsed options and PEP 508 extras are already stripped.
+        return tuple(
+            dict.fromkeys(
+                canonicalize_name(extra)
+                for group in extra_groups
+                for extra in group
+            )
+        )
 
     @staticmethod
     def _github_archive_target(target: str) -> str:
@@ -775,12 +771,9 @@ class UrsaHarborAgent(BaseInstalledAgent):
         ]
 
     def version(self) -> str | None:
-        try:
-            from ursa import __version__
+        import ursa
 
-            return __version__
-        except (ImportError, AttributeError):
-            return None
+        return getattr(ursa, "__version__", None)
 
     @classmethod
     def _stage_uv_binary(

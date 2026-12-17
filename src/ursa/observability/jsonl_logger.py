@@ -53,16 +53,8 @@ def _json_safe(value: Any, seen: set[int] | None = None) -> Any:
             }
         model_dump = getattr(value, "model_dump", None)
         if callable(model_dump):
-            try:
-                dumped = model_dump(mode="python")
-            except TypeError:
-                try:
-                    dumped = model_dump()
-                except Exception:
-                    return _safe_repr(value)
-            except Exception:
-                return _safe_repr(value)
-            return _json_safe(dumped, seen)
+            # Pydantic defaults to Python values, including paths and bytes.
+            return _json_safe(model_dump(), seen)
         return _safe_repr(value)
     except Exception:
         return _safe_repr(value)

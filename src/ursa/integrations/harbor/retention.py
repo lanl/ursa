@@ -192,16 +192,14 @@ class RetentionPlugin(BaseJobPlugin):
 
     def __init__(self, policy: str) -> None:
         self.config = load_retention_config(Path(policy))
-        self.root: Path | None = None
 
     async def on_job_start(self, job: Job) -> None:
+        # Harbor attaches a plugin for finalization only after this hook succeeds.
         self.root = job.job_dir
         with retention_lock(self.root):
             _write_status(self.root, "pending")
 
     async def on_job_end(self, job_result: JobResult) -> None:
-        if self.root is None:
-            raise RuntimeError("Retention plugin has not started")
         await asyncio.to_thread(
             apply_job_retention, self.root, self.config, job_result=job_result
         )

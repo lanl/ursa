@@ -317,6 +317,8 @@ def test_default_checkout_identity_accepts_symlinks_and_tracks_targets(
     linked = docs / "guide.md"
     linked.write_text("original")
     (source / "docs").symlink_to(docs, target_is_directory=True)
+    (docs / "cycle").symlink_to(docs, target_is_directory=True)
+    (docs / "unbuilt").symlink_to("missing.html")
     monkeypatch.setattr(
         UrsaHarborAgent,
         "_default_install_spec",
@@ -453,3 +455,116 @@ async def test_install_layer_inherits_explicit_host_proxy(
     assert builder[0][0]._upstream_proxy == template._upstream_proxy
     await agent_layers.build_agent_layer(template, "goose")
     wait.assert_awaited_once()  # Cached layers require no network.
+
+
+async def test_failed_snapshot_does_not_leave_a_partial_installation(
+    template, builder, tmp_path, monkeypatch
+):
+    layer = await agent_layers.build_agent_layer(template, "goose")
+    before = set(layer.parent.iterdir())
+    # A failed copy can leave the output file behind on a full filesystem.
+    cp = tmp_path / "cp"
+    cp.unlink(missing_ok=True)
+    cp.write_text('#!/bin/bash\necho partial > "${@: -1}"\nexit 1\n')
+    cp.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
+    with pytest.raises(RuntimeError):
+        await agent_layers.build_agent_layer(
+            template, "goose", require_cached=True
+        )
+    assert set(layer.parent.iterdir()) == before
+    assert layer.read_bytes() == b"installed agent"
+
+
+async def test_ordinary_harbor_environment_uses_the_upstream_install_and_endpoint(
+    tmp_path, monkeypatch
+):
+    environment = object()
+    agent = Goose(
+        logs_dir=tmp_path,
+        model_name="openai/test",
+        base_url="https://lab.invalid/v1",
+    )
+    installed = []
+
+    async def install(self, environment):
+        installed.append(environment)
+
+    async def run(self, instruction, environment, context):
+        assert installed == [environment]
+        return self.model_connection.execution_base_url
+
+    monkeypatch.setattr(UpstreamGoose, "install", install)
+    monkeypatch.setattr(UpstreamGoose, "run", run)
+    await agent.install(environment)
+    assert (
+        await agent.run("solve", environment, None) == "https://lab.invalid/v1"
+    )
+
+
+async def test_ursa_without_a_selected_layer_installs_packages_per_trial(
+    template, tmp_path
+):
+    agent = UrsaHarborAgent(logs_dir=tmp_path)
+    assert not await agent_layers.cached_ursa_install(agent, template)
+
+
+def test_git_revision_changes_implicit_wheel_cache_key(tmp_path, monkeypatch):
+    import subprocess
+
+    project = tmp_path / "source"
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    (project / "pyproject.toml").write_text('[project]\nname="ursa-ai"\n')
+    monkeypatch.setattr(
+        UrsaHarborAgent,
+        "_default_install_spec",
+        staticmethod(lambda: f"ursa-ai @ {project.as_uri()}"),
+    )
+    agent = UrsaHarborAgent(logs_dir=tmp_path)
+
+    def revision_key():
+        # The version is derived from Git, so even an empty release commit
+        # must invalidate the built wheel.
+        subprocess.run(
+            [
+                "git",
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--no-gpg-sign",
+                "--allow-empty",
+                "-qm",
+                "release",
+            ],
+            cwd=project,
+            check=True,
+        )
+        return agent_layers._ursa_install_key(agent)
+
+    assert revision_key() != revision_key()
+
+
+@pytest.mark.parametrize("base_url", [None, "https://models.example.org/v1"])
+async def test_remote_providers_keep_their_original_endpoint(
+    template, tmp_path, monkeypatch, base_url
+):
+    monkeypatch.setenv("OPENAI_API_KEY", "test")
+    agent = Goose(
+        logs_dir=tmp_path, model_name="openai/test", base_url=base_url
+    )
+    original = agent.model_connection.execution_base_url
+
+    async def run(self, instruction, environment, context):
+        return self.model_connection.execution_base_url
+
+    monkeypatch.setattr(UpstreamGoose, "run", run)
+    assert await agent.run("solve", template, None) == original
+
+
+async def test_evicted_base_image_does_not_publish_a_layer(template, builder):
+    template._sif_path.unlink()
+    with pytest.raises(FileNotFoundError, match="base.sif"):
+        await agent_layers.build_agent_layer(template, "goose")
+    assert not list(template._agent_cache_dir.glob("*.img"))

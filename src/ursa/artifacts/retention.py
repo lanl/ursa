@@ -123,6 +123,16 @@ def _relative(value: str) -> PurePosixPath:
     return path
 
 
+def _reject_symlink(path: Path, description: str) -> None:
+    if path.is_symlink():
+        raise ValueError(f"{description} must not be a symlink")
+
+
+def _require_run_directory(root: Path) -> None:
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("Run directory is no longer available")
+
+
 def _path(root: Path, value: str) -> Path:
     relative = _relative(value)
     current = root
@@ -147,6 +157,11 @@ def _identity(path: Path) -> list[int]:
         info.st_size,
         info.st_mtime_ns,
     ]
+
+
+def _check_identity(path: Path, expected: list[int], message: str) -> None:
+    if _identity(path) != expected:
+        raise ValueError(message)
 
 
 def _inventory(
@@ -187,8 +202,7 @@ def plan_retention(
     Patterns use git-wildmatch semantics (``**/*.dat`` includes root files).
     Negative patterns are not allowed; use an earlier keep rule instead.
     """
-    if root.is_symlink():
-        raise ValueError("Run directory must not be a symlink")
+    _reject_symlink(root, "Run directory")
     root = root.resolve(strict=True)
     names = sorted({_relative(name).as_posix() for name in roots})
     protected_names = sorted({_relative(name).as_posix() for name in protected})
@@ -232,8 +246,9 @@ def plan_retention(
         identity = _identity(path)
         link = os.readlink(path) if path.is_symlink() else None
         digest = _hash(path) if action == "archive" and link is None else None
-        if identity != _identity(path):
-            raise ValueError(f"Artifact changed during planning: {name}")
+        _check_identity(
+            path, identity, f"Artifact changed during planning: {name}"
+        )
         entries.append(
             ArtifactEntry(
                 path=name,
@@ -265,8 +280,7 @@ def _sync_directory(path: Path) -> None:
 
 def _write(root: Path, state: dict) -> None:
     path = root / MANIFEST
-    if path.is_symlink():
-        raise ValueError("Retention manifest must not be a symlink")
+    _reject_symlink(path, "Retention manifest")
     atomic_write_text(path, json.dumps(state, indent=2, sort_keys=True) + "\n")
     _sync_directory(root)
 
@@ -286,10 +300,8 @@ def _verify_archive(path: Path, entries: list[ArtifactEntry]) -> None:
             else:
                 if not member.isfile() or member.size != entry.bytes:
                     raise ValueError(f"Archive member mismatch: {entry.path}")
-                stream = archive.extractfile(member)
-                if stream is None:
-                    raise ValueError(f"Missing archive contents: {entry.path}")
-                with stream:
+                # extractfile returns a stream for regular files.
+                with archive.extractfile(member) as stream:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
                 if digest != entry.sha256:
                     raise ValueError(f"Archive checksum mismatch: {entry.path}")
@@ -310,8 +322,11 @@ def _check_inputs(plan: RetentionPlan, *, cleanup: bool) -> None:
             if cleanup and plan.policy.removes(entry.action):
                 continue
             raise ValueError(f"Artifact disappeared: {entry.path}")
-        if _identity(path) != entry.identity:
-            raise ValueError(f"Artifact changed after planning: {entry.path}")
+        _check_identity(
+            path,
+            entry.identity,
+            f"Artifact changed after planning: {entry.path}",
+        )
 
 
 def _native_tar(
@@ -404,8 +419,9 @@ def _write_archive(
     ) as archive:
         for entry in entries:
             path = _path(root, entry.path)
-            if _identity(path) != entry.identity:
-                raise ValueError(f"Artifact changed: {entry.path}")
+            _check_identity(
+                path, entry.identity, f"Artifact changed: {entry.path}"
+            )
             archive.inodes.clear()
             archive.add(path, arcname=entry.path, recursive=False)
 
@@ -416,16 +432,14 @@ def _publish_archive(root: Path, plan: RetentionPlan, state: dict) -> None:
         return
     config = plan.policy.archive
     target = _path(root, config.path)
-    if target.is_symlink():
-        raise ValueError("Archive destination must not be a symlink")
+    _reject_symlink(target, "Archive destination")
     if target.exists():
         # Recover publication that completed before the journal update.
         _verify_archive(target, entries)
     else:
         temporary = _path(root, state["temporary_archive"])
         target.parent.mkdir(parents=True, exist_ok=True)
-        if temporary.is_symlink():
-            raise ValueError("Temporary archive must not be a symlink")
+        _reject_symlink(temporary, "Temporary archive")
         try:
             _write_archive(root, temporary, entries, config)
             _verify_archive(temporary, entries)
@@ -503,19 +517,16 @@ def _prune_empty_directories(root: Path, plan: RetentionPlan) -> None:
 
 def retention_lock(root: Path) -> FileLock:
     """Acquire once per job, including nested calls from the Harbor adapter."""
-    if root.is_symlink() or not root.is_dir():
-        raise ValueError("Run directory is no longer available")
+    _require_run_directory(root)
     path = root.resolve() / ".retention.lock"
-    if path.is_symlink():
-        raise ValueError("Retention lock must not be a symlink")
+    _reject_symlink(path, "Retention lock")
     return FileLock(path, timeout=0, is_singleton=True)
 
 
 def apply_retention(plan: RetentionPlan) -> dict:
     """Apply or resume this exact plan, preserving sources until verification."""
     root = Path(plan.root)
-    if root.is_symlink() or not root.is_dir():
-        raise ValueError("Run directory is no longer available")
+    _require_run_directory(root)
     manifest = root / MANIFEST
     if manifest.is_symlink() or (root / ".retention.lock").is_symlink():
         raise ValueError("Retention metadata must not be symlinks")
@@ -556,8 +567,12 @@ def apply_retention(plan: RetentionPlan) -> dict:
                 ),
             }
             _write(root, state)
-        completed = state["status"] == "complete"
         started = time.monotonic()
+
+        def record_attempt() -> None:
+            state["duration_sec"] += time.monotonic() - started
+            _write(root, state)
+
         try:
             _check_inputs(plan, cleanup=state["cleanup_started"])
             if state["archive"] is not None:
@@ -583,8 +598,9 @@ def apply_retention(plan: RetentionPlan) -> dict:
                     continue
                 path = _path(root, entry.path)
                 if path.exists() or path.is_symlink():
-                    if _identity(path) != entry.identity:
-                        raise ValueError(f"Artifact changed: {entry.path}")
+                    _check_identity(
+                        path, entry.identity, f"Artifact changed: {entry.path}"
+                    )
                     path.unlink()
                     _sync_directory(path.parent)
                 if entry.path not in state["removed"]:
@@ -597,11 +613,9 @@ def apply_retention(plan: RetentionPlan) -> dict:
         except BaseException as exc:
             state["status"] = "failed"
             state["error"] = f"{type(exc).__name__}: {exc}"
+            record_attempt()
             raise
-        finally:
-            if not completed or state["status"] != "complete":
-                state["duration_sec"] += time.monotonic() - started
-                _write(root, state)
+        record_attempt()
         return state
 
 
@@ -613,13 +627,11 @@ def retain_artifacts(
     protected: Sequence[str] = (),
 ) -> dict:
     """Plan/apply, or resume a previously recorded identical policy."""
-    if root.is_symlink():
-        raise ValueError("Run directory must not be a symlink")
+    _reject_symlink(root, "Run directory")
     root = root.resolve(strict=True)
     with retention_lock(root):
         manifest = root / MANIFEST
-        if manifest.is_symlink():
-            raise ValueError("Retention manifest must not be a symlink")
+        _reject_symlink(manifest, "Retention manifest")
         if manifest.exists():
             plan = RetentionPlan.model_validate(
                 json.loads(manifest.read_text())["plan"]

@@ -114,3 +114,30 @@ def test_prefetch_cli_stages_files_for_offline_use(tmp_path):
     assert result.exit_code == 0
     assert str(destination / "docs/manual.pdf") in result.stdout
     assert runner.invoke(app, [*command, "--offline"]).exit_code == 0
+
+
+@pytest.mark.parametrize(
+    "config,problem",
+    [
+        ({"version": 2, "files": []}, "version 1"),
+        (
+            {
+                "version": 1,
+                "files": [{"path": "manual", "url": "https://example.invalid"}],
+            },
+            "sha256",
+        ),
+    ],
+)
+def test_prefetch_cli_rejects_unversioned_or_unpinned_downloads(
+    tmp_path, config, problem
+):
+    path = tmp_path / "manifest.json"
+    path.write_text(json.dumps(config))
+    output = tmp_path / "downloads"
+    result = CliRunner().invoke(
+        app, ["prefetch", str(path), "--directory", str(output)]
+    )
+    assert result.exit_code == 1
+    assert problem in result.stderr
+    assert not output.exists()

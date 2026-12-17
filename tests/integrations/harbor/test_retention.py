@@ -1,4 +1,5 @@
 import json
+import os
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -292,3 +293,329 @@ def test_missing_trial_result_before_cleanup_is_not_treated_as_archived(
     with pytest.raises(ValueError, match="finished trial"):
         apply_job_retention(tmp_path, config)
     assert (tmp_path / "trial/agent/trace").is_file()
+
+
+def test_delete_only_policy_protects_results_and_cannot_be_restored(tmp_path):
+    policy = job(tmp_path)
+    policy.write_text("collections: [verifier]\ndefault_action: delete\n")
+    config = load_retention_config(policy)
+    state = apply_job_retention(tmp_path, config)
+    assert state["removed"] == ["trial/verifier/data"]
+    assert (tmp_path / "trial/verifier/reward.txt").exists()
+    assert apply_job_retention(tmp_path, config) == state
+    with pytest.raises(ValueError, match="no published archive"):
+        restore_artifacts(tmp_path / "retention.json", tmp_path / "restored")
+    assert not (tmp_path / "restored").exists()
+
+
+def test_resume_preserves_the_original_trial_policy(tmp_path):
+    policy = whole_trial_job(tmp_path)
+    apply_job_retention(tmp_path, load_retention_config(policy))
+    policy.write_text("collections: [trial]\ndefault_action: delete\n")
+    with pytest.raises(ValueError, match="policy"):
+        apply_job_retention(tmp_path, load_retention_config(policy))
+    destination = tmp_path / "restore"
+    manifest = tmp_path / "retention.json"
+    restore_artifacts(manifest, destination)
+    trace = destination / "trial/agent/trace"
+    trace.write_text("resumed session")
+    with pytest.raises(FileExistsError):
+        restore_artifacts(manifest, destination)
+    assert trace.read_text() == "resumed session"
+
+
+def test_standalone_cleanup_waits_for_job_even_after_last_trial(tmp_path):
+    config = load_retention_config(job(tmp_path))
+    (tmp_path / "result.json").write_text('{"finished_at": null}')
+    with pytest.raises(ValueError, match="finished Harbor job"):
+        apply_job_retention(tmp_path, config)
+    assert (tmp_path / "trial/artifacts/data").exists()
+    assert not (tmp_path / "retention.json").exists()
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "trial",
+        "trial/steps",
+        "trial/steps/one",
+        "trial/artifacts",
+        "retention.json",
+        ".retention.lock",
+    ],
+)
+def test_cleanup_cannot_follow_links_into_another_job(tmp_path, path):
+    root = tmp_path / "run"
+    policy = job(root)
+    policy.write_text("default_action: delete\n")
+    target = root / path
+    other = tmp_path / "other"
+    if target.exists():
+        target.rename(other)
+        sentinel = next(other.rglob("data"))
+    else:
+        other.write_text("other job metadata")
+        sentinel = other
+    before = sentinel.read_bytes()
+    target.symlink_to(other)
+    with pytest.raises(ValueError, match="symlink"):
+        apply_job_retention(root, load_retention_config(policy))
+    assert sentinel.read_bytes() == before
+    assert target.is_symlink()
+
+
+def test_retention_never_treats_a_linked_job_as_disposable(tmp_path):
+    root = tmp_path / "run"
+    config = load_retention_config(job(root))
+    shortcut = tmp_path / "latest"
+    shortcut.symlink_to(root)
+    with pytest.raises(ValueError, match="symlink"):
+        plan_job_retention(shortcut, config)
+    with pytest.raises(ValueError, match="symlink"):
+        apply_job_retention(shortcut, config)
+    assert (root / "trial/artifacts/data").exists()
+    assert not (root / "retention.json").exists()
+
+
+def test_archive_stores_directory_links_without_following_them(tmp_path):
+    policy = job(tmp_path)
+    data = tmp_path / "trial/artifacts"
+    (data / "local").mkdir()
+    (data / "local/result").write_text("experiment")
+    (data / "latest").symlink_to("local")
+    (data / "external").symlink_to(tmp_path / "trial/agent")
+    state = apply_job_retention(tmp_path, load_retention_config(policy))
+    assert [warning["path"] for warning in state["link_warnings"]] == [
+        "trial/artifacts/external"
+    ]
+    with tarfile.open(tmp_path / state["archive"]["path"]) as archive:
+        assert archive.getmember("trial/artifacts/latest").linkname == "local"
+        assert "trial/artifacts/external/trace" not in archive.getnames()
+    assert (tmp_path / "trial/agent/trace").is_file()
+
+
+def test_cleanup_can_resume_after_partial_directory_removal(
+    tmp_path, monkeypatch
+):
+    policy = job(tmp_path)
+    policy.write_text("default_action: delete\n")
+    config = load_retention_config(policy)
+    removed = []
+    rmdir = Path.rmdir
+
+    def interrupted(directory):
+        if removed:
+            raise PermissionError("read-only filesystem")
+        rmdir(directory)
+        removed.append(directory)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rmdir", interrupted)
+        with pytest.raises(PermissionError):
+            apply_job_retention(tmp_path, config)
+    assert not removed[0].exists()
+    assert (
+        json.loads((tmp_path / "retention.json").read_text())["status"]
+        == "failed"
+    )
+    assert apply_job_retention(tmp_path, config)["status"] == "complete"
+    assert not list((tmp_path / "trial/steps").glob("*/artifacts"))
+
+
+@pytest.mark.parametrize("damage", ["short", "same size", "link", "redirect"])
+def test_unverified_archive_cannot_replace_trial_artifacts(
+    tmp_path, monkeypatch, damage
+):
+    # Interrupt publication after the archive appears but before it is
+    # recorded. A retry has to verify the actual members against the plan.
+    policy = job(tmp_path)
+    policy.write_text("default_action: archive\narchive: {path: run.tar.xz}\n")
+    config = load_retention_config(policy)
+    data = tmp_path / "trial/artifacts/data"
+    link = data.with_name("latest")
+    link.symlink_to("data")
+    archive = tmp_path / "run.tar.xz"
+    publish = os.link
+
+    def interrupt(source, destination, **kwargs):
+        publish(source, destination, **kwargs)
+        if destination == archive:
+            raise InterruptedError("publication interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "link", interrupt)
+        with pytest.raises(InterruptedError):
+            apply_job_retention(tmp_path, config)
+    good = tmp_path / "good.tar.xz"
+    archive.rename(good)
+    if damage == "redirect":
+        archive.symlink_to(good)
+    else:
+        substitute = tmp_path / "substitute"
+        if damage == "link":
+            substitute.symlink_to("other")
+        else:
+            substitute.write_bytes(
+                b"x" if damage == "short" else b"x" * data.stat().st_size
+            )
+        member = link if damage == "link" else data
+        with (
+            tarfile.open(good) as original,
+            tarfile.open(archive, "w:xz") as bundle,
+        ):
+            for name in original.getnames():
+                source = tmp_path / name
+                bundle.add(
+                    substitute if source == member else source,
+                    arcname=name,
+                    recursive=False,
+                )
+    with pytest.raises(ValueError, match="mismatch|symlink"):
+        apply_job_retention(tmp_path, config)
+    assert link.read_text() == "trial/artifacts/data"
+    good.replace(archive)
+    assert apply_job_retention(tmp_path, config)["status"] == "complete"
+    assert not data.exists()
+
+
+async def test_plugin_may_not_replace_another_jobs_status(tmp_path):
+    plugin = RetentionPlugin(str(job(tmp_path)))
+    other = tmp_path / "other.json"
+    other.write_text('{"status":"complete"}')
+    status = tmp_path / "retention-status.json"
+    status.symlink_to(other)
+    with pytest.raises(ValueError, match="symlink"):
+        await plugin.on_job_start(SimpleNamespace(job_dir=tmp_path))
+    assert status.is_symlink()
+    assert json.loads(other.read_text())["status"] == "complete"
+
+
+@pytest.mark.parametrize(
+    "policy,problem",
+    [
+        ("- match: ['*.log']\n  action: delete", "mapping"),
+        (
+            "rules:\n  - match: ['*.log']\n    action: archive",
+            "archive settings",
+        ),
+    ],
+)
+def test_policy_loader_explains_incomplete_recipes(tmp_path, policy, problem):
+    path = tmp_path / "retention.yaml"
+    path.write_text(policy)
+    with pytest.raises(ValueError, match=problem):
+        load_retention_config(path)
+
+
+def test_job_archive_cannot_be_published_through_a_linked_parent(tmp_path):
+    policy = job(tmp_path)
+    policy.write_text(
+        "default_action: archive\narchive: {path: output/job.tar.xz}\n"
+    )
+    external = tmp_path / "external"
+    external.mkdir()
+    (tmp_path / "output").symlink_to(external)
+    with pytest.raises(ValueError, match="parent path"):
+        apply_job_retention(tmp_path, load_retention_config(policy))
+    assert not list(external.iterdir())
+    assert (tmp_path / "trial/artifacts/data").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX named pipes")
+def test_job_inventory_does_not_try_to_read_named_pipes(tmp_path):
+    config = load_retention_config(job(tmp_path))
+    os.mkfifo(tmp_path / "trial/artifacts/output.pipe")
+    with pytest.raises(ValueError, match="output.pipe"):
+        plan_job_retention(tmp_path, config)
+    assert not (tmp_path / "retention.json").exists()
+
+
+def test_cannot_apply_a_stale_preview_to_another_run(tmp_path):
+    from ursa.artifacts.retention import apply_retention
+
+    root = tmp_path / "run"
+    config = load_retention_config(job(root))
+    preview = plan_job_retention(root, config)
+    root.rename(tmp_path / "old")
+    with pytest.raises(ValueError, match="no longer available"):
+        apply_retention(preview)
+
+    # A new job can reuse the directory name and have its own journal.
+    job(root)
+    apply_job_retention(root, config)
+    before = (root / "retention.json").read_bytes()
+    with pytest.raises(ValueError, match="another plan"):
+        apply_retention(preview)
+    assert (root / "retention.json").read_bytes() == before
+
+
+def test_preview_cannot_mix_whole_trial_and_payload_roots(tmp_path):
+    from ursa.artifacts.retention import plan_retention
+
+    config = load_retention_config(job(tmp_path))
+    with pytest.raises(ValueError, match="overlap"):
+        plan_retention(
+            tmp_path, config.policy, roots=["trial", "trial/artifacts"]
+        )
+
+
+def test_manifest_redirection_after_preview_stops_cleanup(tmp_path):
+    from ursa.artifacts.retention import apply_retention
+
+    config = load_retention_config(job(tmp_path))
+    preview = plan_job_retention(tmp_path, config)
+    target = tmp_path / "result.json"
+    before = target.read_bytes()
+    (tmp_path / "retention.json").symlink_to(target)
+    with pytest.raises(ValueError, match="symlink"):
+        apply_retention(preview)
+    assert target.read_bytes() == before
+    assert (tmp_path / "trial/artifacts/data").exists()
+
+
+def test_resumed_cleanup_cannot_prune_paths_outside_the_recorded_roots(
+    tmp_path,
+):
+    policy = job(tmp_path)
+    policy.write_text("default_action: delete\n")
+    config = load_retention_config(policy)
+    apply_job_retention(tmp_path, config)
+    manifest = tmp_path / "retention.json"
+    journal = json.loads(manifest.read_text())
+    deleted = next(
+        entry
+        for entry in journal["plan"]["entries"]
+        if entry["action"] == "delete"
+    )
+    deleted["path"] = "trial/agent/trace"
+    manifest.write_text(json.dumps(journal))
+    with pytest.raises(ValueError, match="outside retention roots"):
+        apply_job_retention(tmp_path, config)
+    assert (tmp_path / "trial/agent/trace").is_file()
+
+
+@pytest.mark.parametrize(
+    "flavor,extreme", [("GNU tar", False), ("bsdtar", False), ("bsdtar", True)]
+)
+def test_archive_portability_when_system_tar_cannot_compress(
+    tmp_path, monkeypatch, flavor, extreme
+):
+    # A minimal image may omit the xz executable or libarchive's xz filter.
+    policy = job(tmp_path)
+    policy.write_text(
+        f"default_action: archive\narchive: {{threads: 1, extreme: {extreme}}}\n"
+    )
+    tar = tmp_path / "tar"
+    tar.write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = --help ]; then echo "{flavor}"; exit 0; fi\n'
+        "exit 1\n"
+    )
+    tar.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    apply_job_retention(tmp_path, load_retention_config(policy))
+    restored = tmp_path / "restore"
+    restore_artifacts(tmp_path / "retention.json", restored)
+    assert (
+        restored / "trial/artifacts/data"
+    ).read_text() == "trial/artifacts/data"

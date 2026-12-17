@@ -229,6 +229,13 @@ def _layer_key(
     ).hexdigest()
 
 
+def validate_install_timeout(timeout_sec: float) -> None:
+    if not math.isfinite(timeout_sec) or timeout_sec <= 0:
+        raise ValueError(
+            "agent_install_timeout_sec must be positive and finite"
+        )
+
+
 async def build_agent_layer(
     template: DockerfileSingularityEnvironment,
     spec: str,
@@ -238,10 +245,7 @@ async def build_agent_layer(
     require_cached: bool = False,
 ) -> Path:
     """Return a completed install overlay, publishing only successful installs."""
-    if not math.isfinite(timeout_sec) or timeout_sec <= 0:
-        raise ValueError(
-            "agent_install_timeout_sec must be positive and finite"
-        )
+    validate_install_timeout(timeout_sec)
     agent_class, requested_version = agent_installer(
         spec, template._agent_kwargs
     )

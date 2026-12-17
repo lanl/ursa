@@ -167,6 +167,38 @@ async def inside(args):
     )
 
 
+def local_tls_context(runtime: Path) -> ssl.SSLContext:
+    """Create a short-lived certificate for the local proxy origin."""
+    subprocess.run(
+        [
+            "openssl",
+            "req",
+            "-config",
+            "/dev/null",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            str(runtime / "key.pem"),
+            "-out",
+            str(runtime / "cert.pem"),
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-addext",
+            "subjectAltName=IP:127.0.0.1",
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(runtime / "cert.pem", runtime / "key.pem")
+    return tls
+
+
 async def outside(args):
     from aiohttp import web
     from harbor.models.task.config import (
@@ -253,33 +285,7 @@ async def outside(args):
             prefix="ursa-uds-", dir="/tmp"
         ) as directory:
             runtime = Path(directory)
-            subprocess.run(
-                [
-                    "openssl",
-                    "req",
-                    "-config",
-                    "/dev/null",
-                    "-x509",
-                    "-newkey",
-                    "rsa:2048",
-                    "-nodes",
-                    "-keyout",
-                    str(runtime / "key.pem"),
-                    "-out",
-                    str(runtime / "cert.pem"),
-                    "-days",
-                    "1",
-                    "-subj",
-                    "/CN=localhost",
-                    "-addext",
-                    "subjectAltName=IP:127.0.0.1",
-                ],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-            tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            tls.load_cert_chain(runtime / "cert.pem", runtime / "key.pem")
+            tls = local_tls_context(runtime)
             http = web.TCPSite(runner, "127.0.0.1", 0)
             https = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=tls)
             await http.start()

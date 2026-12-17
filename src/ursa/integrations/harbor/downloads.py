@@ -98,12 +98,10 @@ def prefetch(
         if offline:
             raise ValueError(f"Missing or corrupt offline download: {name}")
         target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = None
+        output = tempfile.NamedTemporaryFile(dir=target.parent, delete=False)
+        temporary = Path(output.name)
         try:
-            with tempfile.NamedTemporaryFile(
-                dir=target.parent, delete=False
-            ) as output:
-                temporary = Path(output.name)
+            with output:
                 if mirror and urlsplit(mirror).scheme not in {"http", "https"}:
                     with (Path(mirror).expanduser() / name).open(
                         "rb"
@@ -142,7 +140,6 @@ def prefetch(
                 f"Download failed for {name} ({detail})"
             ) from None
         finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
         files.append(target)
     return files

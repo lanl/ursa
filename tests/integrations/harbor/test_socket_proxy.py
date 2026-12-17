@@ -10,7 +10,7 @@ import socket
 import struct
 import sys
 import tarfile
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import quote, urlsplit
@@ -731,7 +731,10 @@ async def test_startup_waits_for_delayed_proxy(
 async def test_proxy_wait_is_bounded_and_sanitized(
     tmp_path, monkeypatch, caplog, cancelled, build_proxy
 ):
-    monkeypatch.setenv("URSA_HARBOR_PROXY_WAIT_TIMEOUT", "0.1")
+    # Exercise retries as well as immediate cancellation. A down proxy
+    # should produce one sanitized notice, not one per connection attempt.
+    timeout = "2" if build_proxy and not cancelled else "0.1"
+    monkeypatch.setenv("URSA_HARBOR_PROXY_WAIT_TIMEOUT", timeout)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
@@ -755,9 +758,10 @@ async def test_proxy_wait_is_bounded_and_sanitized(
         with pytest.raises(
             asyncio.CancelledError if cancelled else TimeoutError
         ) as error:
-            await asyncio.wait_for(task, 1)
+            await asyncio.wait_for(task, 10)
         if not cancelled:
-            assert "was not ready after 0.1s" in str(error.value)
+            assert f"was not ready after {timeout}s" in str(error.value)
+            assert caplog.text.count("Waiting up to") <= 1
         assert "private-password" not in str(error.value) + caplog.text
 
 
@@ -1132,3 +1136,228 @@ exec sh -c "${command//\/run\/ursa-proxy/$PROXY_MOUNT}"
             await env.stop(delete=True)
         with pytest.raises(OSError):
             await asyncio.open_connection(*destination(model))
+
+
+async def test_replacing_a_socket_during_shutdown_preserves_new_listener(
+    tmp_path,
+):
+    path = tmp_path / "host.sock"
+    async with AsyncExitStack() as stack:
+        async with host_server(path, None):
+            path.unlink()
+            await stack.enter_async_context(host_server(path, None))
+        assert path.is_socket()
+    assert not path.exists()
+
+
+async def test_bridge_announces_port_and_disconnects_when_host_is_gone(
+    tmp_path, capsys
+):
+    import json
+    import signal
+    from argparse import Namespace
+
+    path = tmp_path / "proxy.sock"
+    args = Namespace(socket=path, port=0, host="127.0.0.1", target=None)
+    original = signal.getsignal(signal.SIGTERM)
+    bridge = asyncio.create_task(network_proxy.run(args))
+    try:
+        async with asyncio.timeout(10):
+            while not (announcement := capsys.readouterr().out):
+                if bridge.done():
+                    await bridge
+                await asyncio.sleep(0.01)
+            port = json.loads(announcement)["port"]
+            reader, writer = await asyncio.open_connection(args.host, port)
+            try:
+                assert await reader.read() == b""
+            finally:
+                await network_proxy.close(writer)
+    finally:
+        bridge.cancel()
+        await asyncio.gather(bridge, return_exceptions=True)
+        asyncio.get_running_loop().remove_signal_handler(signal.SIGTERM)
+        signal.signal(signal.SIGTERM, original)
+    with pytest.raises(OSError):
+        await asyncio.open_connection(args.host, port)
+
+
+def test_bridge_cli_reports_port_collision(tmp_path, monkeypatch, capsys):
+    import signal
+
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            [
+                "bridge",
+                "--socket",
+                str(tmp_path / "host.sock"),
+                "--port",
+                str(occupied.getsockname()[1]),
+            ],
+        )
+        original = signal.getsignal(signal.SIGTERM)
+        try:
+            with pytest.raises(OSError):
+                network_proxy.main()
+        finally:
+            signal.signal(signal.SIGTERM, original)
+    assert not capsys.readouterr().out
+
+
+async def test_proxy_refuses_credentials_in_request_target(tmp_path):
+    async with proxy(tmp_path) as url:
+        reader, writer = await asyncio.open_connection(*destination(url))
+        try:
+            writer.write(
+                b"GET http://user:secret@127.0.0.1/ HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            )
+            await writer.drain()
+            response = await asyncio.wait_for(reader.read(), 5)
+            assert response.startswith(b"HTTP/1.1 400 ")
+            assert b"secret" not in response
+        finally:
+            await network_proxy.close(writer)
+
+
+@pytest.mark.parametrize(
+    "problem,diagnostic",
+    [
+        ("wrong platform", "checksum file"),
+        ("corrupt", "SHA-256"),
+        ("missing binary", "does not contain uv"),
+    ],
+)
+def test_untrusted_uv_release_is_never_published(
+    tmp_path, monkeypatch, problem, diagnostic
+):
+    archive = io.BytesIO()
+    with tarfile.open(fileobj=archive, mode="w:gz") as bundle:
+        bundle.addfile(tarfile.TarInfo("bundle/README"))
+        if problem != "missing binary":
+            bundle.addfile(tarfile.TarInfo("bundle/uv"))
+    payload = archive.getvalue()
+    digest = hashlib.sha256(payload).hexdigest()
+
+    @contextmanager
+    def serve_release(method, url, **kwargs):
+        if url.endswith(".sha256"):
+            filename = url.rsplit("/", 1)[1].removesuffix(".sha256")
+            if problem == "wrong platform":
+                filename = "uv-other-platform.tar.gz"
+            data = f"{digest}  {filename}\n".encode()
+        else:
+            data = payload[:-1] if problem == "corrupt" else payload
+        yield httpx.Response(
+            200, request=httpx.Request(method, url), content=data
+        )
+
+    monkeypatch.setattr(httpx, "stream", serve_release)
+    target = tmp_path / "uv"
+    with pytest.raises(RuntimeError, match=diagnostic):
+        UrsaHarborAgent._stage_uv_binary("amd64", target)
+    assert not target.exists()
+
+
+def test_unsupported_image_architecture_fails_before_install(tmp_path):
+    with pytest.raises(RuntimeError, match="s390x"):
+        UrsaHarborAgent._stage_uv_binary("s390x", tmp_path / "uv")
+
+
+async def test_revoked_proxy_closes_new_connections_before_forwarding():
+    # The server can still accept a client between revocation and closing
+    # the listening socket.
+    async with httpx.AsyncHTTPTransport() as transport:
+        policy = HostProxy(transport, allowed_hosts=None)
+        async with await asyncio.start_server(
+            policy.handle, "127.0.0.1", 0
+        ) as server:
+            await policy.stop()
+            reader, writer = await asyncio.open_connection(
+                *server.sockets[0].getsockname()
+            )
+            try:
+                assert await asyncio.wait_for(reader.read(), 5) == b""
+            finally:
+                await network_proxy.close(writer)
+
+
+@pytest.mark.parametrize(
+    "request_bytes",
+    [
+        b"broken request\r\n\r\n",
+        b"POST {url}/ HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\na",
+    ],
+)
+async def test_malformed_or_truncated_requests_fail_closed(
+    tmp_path, request_bytes
+):
+    complete = []
+
+    async def receive(request):
+        complete.append(await request.read())
+        return web.Response()
+
+    async with upstream(receive) as origin, proxy(tmp_path) as url:
+        reader, writer = await asyncio.open_connection(*destination(url))
+        try:
+            writer.write(request_bytes.replace(b"{url}", origin.encode()))
+            writer.write_eof()
+            reply = await asyncio.wait_for(reader.read(), 5)
+            assert reply.startswith(b"HTTP/1.1 400 ")
+            assert not complete
+        finally:
+            await network_proxy.close(writer)
+
+
+async def test_relay_delivers_response_when_tls_peer_cannot_half_close(
+    tmp_path,
+):
+    import ssl
+
+    from tests.integrations.harbor.socket_proxy_smoke import local_tls_context
+
+    tls = local_tls_context(tmp_path)
+    client_tls = ssl.create_default_context(cafile=str(tmp_path / "cert.pem"))
+
+    async def echo(reader, writer):
+        try:
+            writer.write(await reader.readline())
+            await writer.drain()
+        finally:
+            await network_proxy.close(writer)
+
+    async with (
+        asyncio.timeout(10),
+        await asyncio.start_server(echo, "127.0.0.1", 0, ssl=tls) as origin,
+    ):
+        peer = await asyncio.open_connection(
+            *origin.sockets[0].getsockname(), ssl=client_tls
+        )
+        relayed = asyncio.get_running_loop().create_future()
+
+        async def forward(reader, writer):
+            try:
+                await network_proxy.relay(reader, writer, *peer)
+                relayed.set_result(None)
+            except Exception as exc:
+                relayed.set_exception(exc)
+            finally:
+                await network_proxy.close(writer)
+
+        async with await asyncio.start_server(
+            forward, "127.0.0.1", 0
+        ) as bridge:
+            reader, writer = await asyncio.open_connection(
+                *bridge.sockets[0].getsockname()
+            )
+            try:
+                writer.write(b"request\n")
+                writer.write_eof()
+                assert await reader.read() == b"request\n"
+                await relayed
+            finally:
+                await network_proxy.close(writer)

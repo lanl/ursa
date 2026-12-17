@@ -25,24 +25,42 @@ jobs:
       - name: install project
         run: uv sync --all-extras --dev
       - name: pytest with coverage
-        if: runner.os == 'Linux'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           URSA_SBX: 0
+          COVERAGE_FILE: .coverage.${{ runner.os }}
         run: >-
           uv run pytest --durations=0
-          --cov=ursa --cov=ursa_dashboard
-          --cov-report=term-missing
-          --cov-report=xml
-          --cov-report=html
-      - name: pytest
-        if: runner.os != 'Linux'
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          URSA_SBX: 0
-        run: uv run pytest --durations=0
+          --cov=ursa --cov=ursa_dashboard --cov-report=term-missing
+      - name: Save platform coverage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-data-${{ runner.os }}
+          path: .coverage.${{ runner.os }}
+          include-hidden-files: true
+          retention-days: 1
+  coverage:
+    needs: test
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-data-*
+          merge-multiple: true
+      # Combine execution data before rendering XML so branches taken on
+      # different operating systems count towards the same source line.
+      - name: Combine platform coverage
+        run: |
+          uv run --locked --only-group dev coverage combine
+          uv run --locked --only-group dev coverage xml
+          uv run --locked --only-group dev coverage html
       - name: Upload coverage report
-        if: runner.os == 'Linux' && always()
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report
@@ -51,7 +69,6 @@ jobs:
             htmlcov/
           if-no-files-found: warn
       - name: Upload coverage to Codecov
-        if: runner.os == 'Linux' && !cancelled()
         uses: codecov/codecov-action@v5
         with:
           files: coverage.xml

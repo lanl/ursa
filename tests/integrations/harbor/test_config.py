@@ -132,6 +132,7 @@ def test_provider_keyring_alias_stays_a_reference(tmp_path):
             ["127.0.0.1", "embeddings.invalid"],
         ),
         ({"inference_provider": "lab"}, {}, ["127.0.0.1"]),
+        ({}, {}, []),
     ],
 )
 def test_ursa_chat_and_embedding_allowlist(embedding, providers, hosts):
@@ -297,3 +298,139 @@ def test_local_model_template_preserves_tag_without_credentials(tmp_path):
     runtime, secrets = agent._materialize_native_config()
     assert runtime["llm_model"]["model"] == "ollama:example:7b"
     assert not secrets
+
+
+@pytest.mark.parametrize(
+    "setting,problem",
+    [
+        (
+            "provider_kwargs: {lab: {base_url: 'https://other.invalid'}}",
+            "base_url",
+        ),
+        ("reasoning_kwarg: effort\nkwargs: {effort: low}", "reasoning"),
+        ("model_template: '{provider}/{model.name}'", "model_template"),
+        ("native_config: [", "Cannot load"),
+    ],
+)
+def test_agent_file_reports_conflicting_settings(tmp_path, setting, problem):
+    path = tmp_path / "codex.yaml"
+    path.write_text(f"harbor_agent: codex\n{setting}\n")
+    with pytest.raises(ValueError, match=problem) as error:
+        load_agent_config(path)
+    assert path.name in str(error.value)
+
+
+def test_provider_file_requires_a_single_mapping(tmp_path):
+    path = tmp_path / "providers.yaml"
+    path.write_text("- base_url: https://example.invalid\n")
+    with pytest.raises(ValueError, match="mapping") as error:
+        load_provider_config(path, "lab")
+    assert path.name in str(error.value)
+
+
+def test_embedding_allowlist_requires_a_resolvable_chat_endpoint(tmp_path):
+    path = tmp_path / "agent.yaml"
+    path.write_text(
+        f"harbor_agent: {URSA_AGENT}\n"
+        "native_config:\n"
+        "  emb_model:\n"
+        "    model: openai:text-embedding-3-small\n"
+        "    base_url: https://embeddings.invalid/v1\n"
+    )
+    agent = load_agent_config(path)
+    model = ModelConfig(name="test", provider="lab")
+    connection = InferenceProviderConfig()
+    with pytest.raises(ValueError, match="Set base_url"):
+        resolve_run(tmp_path, agent, model, connection)
+    with pytest.raises(ValueError, match="HTTP"):
+        resolve_run(tmp_path, agent, model, connection, base_url="lab:8000")
+    run = resolve_run(
+        tmp_path, agent, model, connection, base_url="https://chat.invalid"
+    )
+    assert run.agent.extra_allowed_hosts == [
+        "chat.invalid",
+        "embeddings.invalid",
+    ]
+
+
+@pytest.mark.parametrize(
+    "model,providers,problem",
+    [
+        ("gpt-4.1", {}, "inference_provider/model"),
+        ("lab/gpt-4.1", {}, "lab"),
+        ("lab/gpt-4.1", {"lab": {}}, "model_provider"),
+    ],
+)
+def test_harbor_model_must_identify_configured_provider(
+    tmp_path, model, providers, problem
+):
+    with pytest.raises(ValueError, match=problem):
+        agent = UrsaHarborAgent(
+            logs_dir=tmp_path,
+            model_name=model,
+            config={"inference_providers": providers},
+        )
+        agent._materialize_native_config()
+
+
+def test_native_config_does_not_expand_host_secrets_in_command_arguments(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("SECRET_TOKEN", "host-only")
+    agent = UrsaHarborAgent(
+        logs_dir=tmp_path,
+        config={
+            "mcp_servers": {
+                "local": {"command": "report", "args": ["${SECRET_TOKEN}"]}
+            }
+        },
+    )
+    with pytest.raises(
+        ValueError, match=r"mcp_servers\.local\.args\.0"
+    ) as error:
+        agent._materialize_native_config()
+    assert "host-only" not in str(error.value)
+
+
+def test_provider_token_is_required_only_when_launching(tmp_path, monkeypatch):
+    agent = AgentConfig(harbor_agent="codex")
+    run = resolve_run(
+        tmp_path, agent, ModelConfig(name="test", provider="lab"), provider()
+    )
+    monkeypatch.setenv("TEST_PROVIDER_TOKEN", "")
+    with pytest.raises(ValueError, match="lab"):
+        run.environment()
+    monkeypatch.setenv("TEST_PROVIDER_TOKEN", "refreshed")
+    assert run.environment() == {"URSA_HARBOR_API_KEY": "refreshed"}
+
+
+def test_native_provider_with_qualified_model_keeps_its_endpoint(tmp_path):
+    agent = UrsaHarborAgent(
+        logs_dir=tmp_path,
+        model_name="lab/ollama:small",
+        config={
+            "inference_providers": {
+                "lab": {"base_url": "http://localhost:11434"}
+            }
+        },
+    )
+    config, _ = agent._materialize_native_config()
+    assert (
+        config["inference_providers"]["lab"]["base_url"]
+        == "http://localhost:11434"
+    )
+    assert config["llm_model"]["inference_provider"] == "lab"
+
+
+def test_legacy_key_environment_is_isolated_for_the_runner(monkeypatch):
+    from ursa.util.secrets import externalize_secret_references
+
+    monkeypatch.setenv("MODEL_TOKEN", "private")
+    config, secrets = externalize_secret_references({
+        "llm_model": {"model": "openai:gpt-4.1", "api_key_env": "MODEL_TOKEN"}
+    })
+    model = config["llm_model"]
+    reference = model["api_key"]["env"]
+    assert "MODEL_TOKEN" not in json.dumps(config)
+    assert "api_key_env" not in model
+    assert secrets == {reference: "private"}

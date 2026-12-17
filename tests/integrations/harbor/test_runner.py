@@ -2,6 +2,7 @@ import asyncio
 import base64
 import json
 import shlex
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -161,7 +162,7 @@ def cli(monkeypatch):
 
 def test_native_config_records_evaluation_group(tmp_path):
     config = _native_config_file(tmp_path / "ursa.yaml")
-    config.write_text(config.read_text() + "group: science\n")
+    config.write_text(config.read_text() + "group: science\nrag_tools: []\n")
     agent = UrsaHarborAgent(
         logs_dir=tmp_path / "agent",
         environment_logs_dir=tmp_path / "agent",
@@ -300,6 +301,8 @@ async def test_install_preserves_requirement_and_uploads_local_sources(
         return wheel
 
     class Environment:
+        default_user = None
+
         def __init__(self) -> None:
             self.files: list[tuple[Path, str]] = []
             self.directories: list[str] = []
@@ -319,17 +322,12 @@ async def test_install_preserves_requirement_and_uploads_local_sources(
     )
     monkeypatch.setattr(SocksProxy, "wait_until_ready", AsyncMock())
     monkeypatch.setattr(
-        agent, "_materialize_native_config", lambda **_kwargs: ({}, {})
-    )
-    monkeypatch.setattr(agent, "_network_use_web", lambda _env: None)
-    monkeypatch.setattr(
         agent,
         "exec_as_agent",
         AsyncMock(return_value=SimpleNamespace(stdout="/")),
     )
     root = AsyncMock(return_value=SimpleNamespace(stdout="x86_64"))
     monkeypatch.setattr(agent, "exec_as_root", root)
-    monkeypatch.setattr(agent, "_upload_native_config", AsyncMock())
     monkeypatch.setattr(agent, "_build_wheel", build)
 
     def stage_uv(_machine, destination, env=None):
@@ -343,7 +341,12 @@ async def test_install_preserves_requirement_and_uploads_local_sources(
 
     await agent.install(environment)
 
-    tokens = shlex.split(root.call_args_list[-1].kwargs["command"])
+    assert any(path.name == "ursa-config.json" for path, _ in environment.files)
+    tokens = next(
+        shlex.split(call.kwargs["command"])
+        for call in root.call_args_list
+        if "ursa-ai[" in call.kwargs["command"]
+    )
     installed = Requirement(tokens[tokens.index("&&") - 1])
     original = Requirement(spec)
     assert installed.extras == {"harbor", "image", "office-readers"}
@@ -418,7 +421,7 @@ def test_handoff_imports_checkpoint_as_local_named_agent(
     source = _checkpoint(trial)
     result = {"agent_result": {"metadata": {"group": "science"}}}
     if multi_step:
-        result = {"step_results": [result, result]}
+        result = {"step_results": [{"agent_result": {}}, result, result]}
     (trial / "result.json").write_text(json.dumps(result))
     assert UrsaHarborAgent.handoff(trial, tmp_path / "workspace") == [
         "ursa",
@@ -607,7 +610,7 @@ async def test_runner_closes_setup_connection_on_agent_setup_failure(
 def test_jsonl_token_usage_ignores_invalid_records(tmp_path):
     path = tmp_path / "ursa.jsonl"
     path.write_bytes(
-        b'\xffnot-json\n{"type":"chat","event":"end","usage":{}}\n{"type":"chat","event":"end","usage":{"input_tokens":true,"cached_tokens":-1,"output_tokens":1.5}}\n'
+        b'\xffnot-json\n{"type":"chat","event":"end"}\n{"type":"chat","event":"end","usage":{}}\n{"type":"chat","event":"end","usage":{"input_tokens":true,"cached_tokens":-1,"output_tokens":1.5}}\n'
     )
     assert _jsonl_token_usage(path) == (None, None, None)
     path.write_text(
@@ -633,7 +636,7 @@ def test_git_install_stages_local_edits_and_omits_private_files(tmp_path):
     agent = UrsaHarborAgent(
         logs_dir=tmp_path,
         ursa_install_spec=f"ursa-ai @ {repo.as_uri()}",
-        extra_packages='["scipy>=1.15,<2", "pandas"]',
+        extra_packages=["scipy>=1.15,<2", "pandas"],
     )
     assert agent.extra_packages == ("scipy>=1.15,<2", "pandas")
     key = _ursa_install_key(agent)
@@ -650,7 +653,7 @@ def test_git_install_stages_local_edits_and_omits_private_files(tmp_path):
     assert _ursa_install_key(agent) != key
 
 
-def _run_cli(tmp_path, agent_path, config):
+def _encoded_run(tmp_path, agent_path, config):
     payload = {
         "agent_import_path": agent_path,
         "config_file": str(config),
@@ -659,7 +662,11 @@ def _run_cli(tmp_path, agent_path, config):
         "instruction": "Summarize the results",
         "use_web": False,
     }
-    encoded = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+    return base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
+
+
+def _run_cli(tmp_path, agent_path, config):
+    encoded = _encoded_run(tmp_path, agent_path, config)
     return CliRunner().invoke(harbor_integration.app, ["runner", encoded])
 
 
@@ -686,11 +693,15 @@ def test_runner_cli_checkpoints_both_workflow_roles(tmp_path, monkeypatch):
     assert native["mcp_servers"]["demo"]["args"] == [str(server)]
     config = tmp_path / "ursa.json"
     config.write_text(json.dumps(native))
-    result = _run_cli(
-        tmp_path, "ursa.workflows:PlanningExecutorWorkflow", config
+    # MCP passes stderr to a child process, which requires a real file
+    # descriptor. Click's in-memory stream cannot be inherited by a child.
+    from ursa.integrations.harbor import runner
+
+    runner.main(
+        _encoded_run(
+            tmp_path, "ursa.workflows:PlanningExecutorWorkflow", config
+        )
     )
-    if result.exception:
-        raise result.exception
     logs = tmp_path / "logs"
     assert (logs / "ursa_result.out").read_text() == "ok"
     with sqlite3.connect(logs / "db/checkpointer.db") as db:
@@ -737,9 +748,9 @@ async def test_cancelled_trial_retains_partial_usage(tmp_path, monkeypatch):
     assert (context.n_input_tokens, context.n_output_tokens) == (23, 8)
 
 
-@pytest.mark.parametrize("from_git", [True, False])
+@pytest.mark.parametrize("source", ["git", "index", "wheel"])
 def test_installed_agent_reproduces_host_package_version(
-    tmp_path, monkeypatch, from_git
+    tmp_path, monkeypatch, source
 ):
     # A wheel installation has distribution metadata and no source checkout.
     site = tmp_path / "site-packages"
@@ -753,7 +764,13 @@ def test_installed_agent_reproduces_host_package_version(
         str(site / "ursa/integrations/harbor/__init__.py"),
     )
     expected = "ursa-ai==1.2.3"
-    if from_git:
+    if source == "wheel":
+        url = "https://packages.example.org/ursa_ai-1.2.3-py3-none-any.whl"
+        (info / "direct_url.json").write_text(
+            json.dumps({"url": url, "archive_info": {}})
+        )
+        expected = f"ursa-ai @ {url}"
+    elif source == "git":
         url = "https://example.org/research/ursa.git"
         revision = "a" * 40
         (info / "direct_url.json").write_text(
@@ -769,3 +786,212 @@ def test_installed_agent_reproduces_host_package_version(
         expected = f"ursa-ai @ git+{url}@{revision}"
     agent = UrsaHarborAgent(logs_dir=tmp_path)
     assert agent.ursa_install_spec == Requirement(expected)
+
+
+@pytest.mark.parametrize(
+    "contents,problem",
+    [
+        ('{"agent_result":', "Could not read"),
+        ("[]", "not an object"),
+        ('{"agent_result":{"metadata":{}}}', "evaluation group"),
+        ('{"agent_result":{"metadata":{"group":null}}}', "invalid URSA group"),
+        (
+            json.dumps({
+                "step_results": [
+                    {"agent_result": {"metadata": {"group": group}}}
+                    for group in ("science", "engineering")
+                ]
+            }),
+            "multiple URSA groups",
+        ),
+    ],
+)
+def test_handoff_requires_unambiguous_trial_ownership(
+    tmp_path, cli, monkeypatch, contents, problem
+):
+    trial = tmp_path / "trial"
+    checkpoint = _checkpoint(trial)
+    (trial / "result.json").write_text(contents)
+    cache = tmp_path / "cache"
+    monkeypatch.setattr(agent_management, "URSA_CACHE_DIR", cache)
+    with pytest.raises(ValueError, match=problem):
+        UrsaHarborAgent.handoff(trial, tmp_path)
+    assert not cache.exists()
+    assert checkpoint.is_file()
+
+
+@pytest.mark.parametrize("git", [False, True])
+def test_project_staging_never_uploads_linked_host_files(tmp_path, git):
+    project = tmp_path / "project"
+    project.mkdir()
+    if git:
+        subprocess.run(["git", "init", "-q", str(project)], check=True)
+    private = tmp_path / "private"
+    private.write_text("outside the project")
+    (project / "settings").symlink_to(private)
+    upload = tmp_path / "upload"
+    with pytest.raises(ValueError, match="settings"):
+        UrsaHarborAgent._stage_source(project, upload)
+    assert not (upload / "settings").exists()
+
+
+@pytest.mark.parametrize(
+    "path,reason",
+    [
+        ("ursa.agents.ExecutionAgent", "module:Class"),
+        ("ursa.cli.config:UrsaConfig", "URSA agent"),
+    ],
+)
+def test_runner_reports_unloadable_agent_in_trial_log(tmp_path, path, reason):
+    result = _run_cli(
+        tmp_path, path, _native_config_file(tmp_path / "agent.yaml")
+    )
+    assert result.exit_code != 0
+    assert reason in (tmp_path / "logs/ursa.log").read_text()
+    assert not (tmp_path / "logs/ursa_result.out").exists()
+
+
+def test_runner_refuses_to_silently_drop_mcp_tools(tmp_path):
+    config = _native_config_file(tmp_path / "agent.yaml")
+    config.write_text(
+        config.read_text()
+        + "mcp_servers:\n  demo:\n    transport: stdio\n    command: demo\n"
+    )
+    result = _run_cli(tmp_path, f"{__name__}:HarborLifecycleAgent", config)
+    assert result.exit_code != 0
+    assert (
+        "cannot use the configured Harbor MCP servers"
+        in (tmp_path / "logs/ursa.log").read_text()
+    )
+
+
+class InterruptedAgent(HarborLifecycleAgent):
+    def __init__(self, *, use_web: bool = True, **kwargs):
+        super().__init__(**kwargs)
+        self.use_web = use_web
+
+    async def _ainvoke(self, inputs, **config):
+        await self.checkpointer.conn.execute(
+            "CREATE TABLE trial(use_web INTEGER)"
+        )
+        await self.checkpointer.conn.execute(
+            "INSERT INTO trial VALUES (?)", (self.use_web,)
+        )
+        signal.raise_signal(signal.SIGTERM)
+
+
+def test_runner_commits_checkpoint_on_termination_and_honors_network_policy(
+    tmp_path,
+):
+    config = _native_config_file(tmp_path / "agent.yaml")
+    # Protect the test process even if the runner fails to install its handler.
+    previous = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        result = _run_cli(tmp_path, f"{__name__}:InterruptedAgent", config)
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGTERM, previous)
+    assert result.exit_code == 143
+    with sqlite3.connect(tmp_path / "logs/db/checkpointer.db") as db:
+        assert db.execute("SELECT use_web FROM trial").fetchone() == (0,)
+    assert not (tmp_path / "logs/ursa_result.out").exists()
+
+
+class CheckpointFailureAgent(HarborLifecycleAgent):
+    async def _ainvoke(self, inputs, **config):
+        # SQLite checks the deferred foreign key at commit, after invocation.
+        await self.checkpointer.conn.executescript("""
+            PRAGMA foreign_keys = ON;
+            CREATE TABLE parent(id INTEGER PRIMARY KEY);
+            CREATE TABLE child(id REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);
+            BEGIN;
+            INSERT INTO child VALUES (1);
+        """)
+        if self.workspace.joinpath("fail").exists():
+            raise RuntimeError("trial failed")
+        return {"answer": "ok"}
+
+
+@pytest.mark.parametrize("agent_failed", [True, False])
+def test_checkpoint_failure_preserves_original_trial_error(
+    tmp_path, agent_failed
+):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    if agent_failed:
+        (workspace / "fail").touch()
+    config = _native_config_file(tmp_path / "agent.yaml")
+    result = _run_cli(tmp_path, f"{__name__}:CheckpointFailureAgent", config)
+    assert result.exit_code != 0
+    log = (tmp_path / "logs/ursa.log").read_text()
+    if agent_failed:
+        assert isinstance(result.exception, RuntimeError)
+        assert "trial failed" in log
+        assert "IntegrityError" in result.stderr
+    else:
+        assert isinstance(result.exception, sqlite3.IntegrityError)
+        assert "IntegrityError" in log
+
+
+@pytest.mark.parametrize(
+    "outcome,problem",
+    [
+        ("no-uv", "requires uv"),
+        ("failed", "build dependency unavailable"),
+        ("ambiguous", "one wheel"),
+    ],
+)
+def test_wheel_build_requires_a_single_successful_output(
+    tmp_path, monkeypatch, outcome, problem
+):
+    destination = tmp_path / "dist"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    if outcome == "ambiguous":
+        destination.mkdir()
+        for version in ("1", "2"):
+            (destination / f"ursa_ai-{version}-py3-none-any.whl").touch()
+    if outcome != "no-uv":
+        uv = tmp_path / "uv"
+        uv.write_text(
+            "#!/bin/sh\n"
+            + (
+                "echo 'build dependency unavailable' >&2\nexit 1\n"
+                if outcome == "failed"
+                else "exit 0\n"
+            )
+        )
+        uv.chmod(0o755)
+    with pytest.raises(RuntimeError, match=problem):
+        UrsaHarborAgent._build_wheel(tmp_path, destination)
+
+
+def test_prebuild_package_options_round_trip_through_json(tmp_path):
+    packages = ["scipy>=1.15,<2", "pandas"]
+    agent = UrsaHarborAgent(
+        logs_dir=tmp_path, extra_packages=json.dumps(packages)
+    )
+    assert list(agent.extra_packages) == packages
+    for invalid in ('["numpy"', '["numpy", 2]'):
+        with pytest.raises(ValueError, match="extra_packages"):
+            UrsaHarborAgent(logs_dir=tmp_path, extra_packages=invalid)
+
+
+def test_workflow_cannot_be_bound_as_an_individual_agent():
+    from ursa.workflows import PlanningExecutorWorkflow
+
+    with pytest.raises(TypeError, match="BaseAgent"):
+        make_harbor_agent(PlanningExecutorWorkflow)
+
+
+async def test_shell_banner_in_pwd_output_stops_install_before_upload(
+    tmp_path, monkeypatch
+):
+    agent = UrsaHarborAgent(logs_dir=tmp_path)
+    shell = AsyncMock(
+        return_value=SimpleNamespace(stdout="Logged in\n/workspace\n")
+    )
+    monkeypatch.setattr(agent, "exec_as_agent", shell)
+    environment = SimpleNamespace(upload_file=AsyncMock())
+    with pytest.raises(RuntimeError, match="working directory"):
+        await agent.install(environment)
+    environment.upload_file.assert_not_awaited()

@@ -390,3 +390,73 @@ def test_prebuild_continues_after_failure_and_deduplicates_inputs(
     )
     assert result.stdout.count(str(ready)) == 1
     assert str(tmp_path / "built.sif") in result.stdout
+
+
+def test_module_entry_point_validates_a_task_from_one_of_its_files(
+    tmp_path, monkeypatch, capsys
+):
+    import runpy
+    import sys
+
+    task = _task(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["harbor", "validate", str(task / "environment/Dockerfile")],
+    )
+    with pytest.raises(SystemExit) as result:
+        runpy.run_module("ursa.integrations.harbor", run_name="__main__")
+    assert result.value.code == 0
+    assert str(task) in capsys.readouterr().out
+
+
+def test_discovery_reports_which_input_cannot_be_used(tmp_path):
+    from ursa.integrations.harbor.validation import discover_harbor_tasks
+
+    readme = tmp_path / "README.md"
+    with pytest.raises(FileNotFoundError, match=readme.name):
+        discover_harbor_tasks([readme])
+    readme.touch()
+    with pytest.raises(ValueError, match=readme.name):
+        discover_harbor_tasks([readme])
+    _task(tmp_path / "jobs")
+    with pytest.raises(ValueError, match="No Harbor tasks"):
+        discover_harbor_tasks([tmp_path])
+
+
+def test_prebuild_requires_unambiguous_agent_options(tmp_path):
+    task = _task(tmp_path)
+    result = runner.invoke(
+        harbor_integration.app,
+        [
+            "prebuild",
+            str(task),
+            "--agent",
+            "goose",
+            "--agent",
+            "ursa",
+            "--agent-kwarg",
+            "extra_packages=numpy",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "exactly one --agent" in result.stderr
+    assert not (task / ".ursa-prebuild").exists()
+
+
+def test_prebuild_rejects_unbounded_install_before_building(tmp_path):
+    task = _task(tmp_path)
+    result = runner.invoke(
+        harbor_integration.app,
+        [
+            "prebuild",
+            str(task),
+            "--agent",
+            "goose",
+            "--agent-install-timeout-sec",
+            "inf",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "positive and finite" in result.stderr
+    assert not (task / ".ursa-prebuild").exists()

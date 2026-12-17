@@ -35,14 +35,11 @@ def read_image_tool(
     if path_error is not None:
         raise ValueError(path_error)
     assert resolved_path is not None
+    from pymupdf import FileDataError
+
     try:
         image_block = image_block_from_file(resolved_path)
-    except (ImageReadError, OSError, RuntimeError) as exc:
-        if isinstance(exc, RuntimeError):
-            from pymupdf import FileDataError
-
-            if not isinstance(exc, FileDataError):
-                raise
+    except (ImageReadError, OSError, FileDataError) as exc:
         logger.exception(
             "Image read failed",
             exc_info=exc,

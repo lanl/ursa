@@ -217,6 +217,35 @@ class SocksProxy:
         return stream.reader, stream.writer
 
 
+class _Connections:
+    """Revoke active streams and close late arrivals during proxy shutdown."""
+
+    def __init__(self):
+        self.tasks = set()
+        self.closing = False
+
+    async def stop(self):
+        self.closing = True
+        tasks = tuple(self.tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def serve(self, handler, reader, writer):
+        if self.closing:
+            await close(writer)
+            return
+        task = asyncio.current_task()
+        self.tasks.add(task)
+        try:
+            await handler(reader, writer)
+        finally:
+            try:
+                await close(writer)
+            finally:
+                self.tasks.discard(task)
+
+
 class HostProxy:
     """Forward HTTP(S); allowed_hosts=None explicitly permits any destination."""
 
@@ -235,8 +264,7 @@ class HostProxy:
         self.connect = (
             socks_proxy.connect if socks_proxy else asyncio.open_connection
         )
-        self.tasks = set()
-        self.closing = False
+        self._connections = _Connections()
 
     def permits(self, endpoint):
         host, _port = endpoint
@@ -247,23 +275,17 @@ class HostProxy:
         )
 
     async def stop(self):
-        self.closing = True
-        tasks = tuple(self.tasks)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await self._connections.stop()
 
     async def handle(self, reader, writer):
+        await self._connections.serve(self._forward, reader, writer)
+
+    async def _forward(self, reader, writer):
         import anyio
         import h11
         import httpx
         from python_socks import ProxyError
 
-        if self.closing:
-            await close(writer)
-            return
-        task = asyncio.current_task()
-        self.tasks.add(task)
         protocol = h11.Connection(h11.SERVER, max_incomplete_event_size=65536)
         response_started = False
         method = None
@@ -304,9 +326,8 @@ class HostProxy:
                 reader.readuntil(b"\r\n\r\n"), timeout=15
             )
             protocol.receive_data(headers)
+            # A fresh h11 server emits Request first or raises ProtocolError.
             request = await event()
-            if not isinstance(request, h11.Request):
-                raise ValueError("Expected an HTTP request")
             method = request.method.decode("ascii")
             if self.authorization is not None and not hmac.compare_digest(
                 dict(request.headers).get(b"proxy-authorization", b""),
@@ -351,8 +372,8 @@ class HostProxy:
                     item = await event()
                     if isinstance(item, h11.EndOfMessage):
                         return
-                    if not isinstance(item, h11.Data):
-                        raise ValueError("Incomplete HTTP request body")
+                    # Until EndOfMessage, h11 emits Data and reports truncated
+                    # or malformed bodies as RemoteProtocolError.
                     yield item.data
 
             if any(
@@ -418,11 +439,6 @@ class HostProxy:
                 )
                 with contextlib.suppress(OSError):
                     await reject(status)
-        finally:
-            try:
-                await close(writer)
-            finally:
-                self.tasks.discard(task)
 
 
 @contextlib.asynccontextmanager
@@ -523,15 +539,9 @@ async def build_environment(upstream_proxy):
 async def bridge_server(
     socket_path: Path, port=0, *, host="127.0.0.1", target=None
 ):
-    tasks = set()
-    closing = False
+    connections = _Connections()
 
     async def handle(reader, writer):
-        if closing:
-            await close(writer)
-            return
-        task = asyncio.current_task()
-        tasks.add(task)
         try:
             peer_reader, peer_writer = await asyncio.open_unix_connection(
                 socket_path
@@ -557,21 +567,15 @@ async def bridge_server(
                 await close(peer_writer)
         except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
             pass
-        finally:
-            try:
-                await close(writer)
-            finally:
-                tasks.discard(task)
 
-    server = await asyncio.start_server(handle, host, port)
+    server = await asyncio.start_server(
+        partial(connections.serve, handle), host, port
+    )
     try:
         yield server
     finally:
-        closing = True
         server.close()
-        for task in tuple(tasks):
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await connections.stop()
         await server.wait_closed()
 
 

@@ -85,15 +85,15 @@ async def _close_checkpoint(checkpointer: Any) -> None:
         except BaseException as exc:
             failure = failure or exc
 
-    try:
+    async def flush() -> None:
         await connection.commit()
         await connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    except BaseException as exc:
-        failure = exc
+
+    await capture(flush())
     await capture(connection.close())
-    join = getattr(connection, "join", None)
-    if callable(join):
-        await capture(asyncio.to_thread(join))
+    # The supported aiosqlite connections are worker threads. Wait for
+    # shutdown before Harbor copies the checkpoint out of the container.
+    await capture(asyncio.to_thread(connection.join))
     if failure is not None:
         raise failure
 
