@@ -3262,6 +3262,7 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     _settingsSessionTitle: '',
     _openSessionMenu: null,
     _sessionCreateMenuOpen: false,
+    _newSessionMenuOpen: false,
     _renderTimers: { stdout: null, stderr: null },
     _logToken: 0,
     _followLogs: { stdout: true, stderr: true },
@@ -4324,8 +4325,9 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     renderWorkspace([]);
   }
 
-  function openBlankComposer() {
-    clearActiveSessionForDraft('chat_agent');
+  function openBlankComposer(agentId=null) {
+    const targetId = String(agentId || 'chat_agent').trim() || 'chat_agent';
+    clearActiveSessionForDraft(targetId);
     state.showChat = true;
     applyPanelVisibility();
     renderComposerAgentSelect();
@@ -4686,6 +4688,12 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     renderComposerAgentSelect();
     renderSessionCreateMenu();
     renderWelcomeTasks();
+
+    // Keep the Sessions "New" dropdown in sync with the loaded agent list.
+    if (typeof window.renderNewSessionMenu === 'function') {
+      try { window.renderNewSessionMenu(); } catch {}
+    }
+
     await refreshAgentManagement();
   }
 
@@ -4936,10 +4944,10 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     tooltip.setAttribute('aria-hidden', 'true');
   }
 
-  function renderComposerAgentSelect() {
-    const wrap = $('#composerAgentType');
-    if (!wrap) return;
-    const agents = state.agents.slice().sort((a,b) => {
+  function orderedComposerAgents() {
+    // Single source of truth for behavior ordering.
+    // Any UI that presents the "Choose behavior" list should call this.
+    return (state.agents || []).slice().sort((a,b) => {
       const nameA = a.display_name || a.agent_id || '';
       const nameB = b.display_name || b.agent_id || '';
       const hasHyphenA = nameA.includes('-');
@@ -4949,6 +4957,12 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
       }
       return nameA.localeCompare(nameB);
     });
+  }
+
+  function renderComposerAgentSelect() {
+    const wrap = $('#composerAgentType');
+    if (!wrap) return;
+    const agents = orderedComposerAgents();
     const activeAgentId = state.activeSession?.session?.agent_id || '';
     const target = state.selectedComposerAgentId || activeAgentId || agents[0]?.agent_id || '';
     if (target) state.selectedComposerAgentId = target;
@@ -5988,8 +6002,80 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     if (refreshWelcome) refreshWelcome.onclick = rotateWelcomeTasks;
     const startBlank = $('#startBlankChatBtn');
     if (startBlank) startBlank.onclick = openBlankComposer;
-    const startBlank2 = $('#startBlankSessionBtn');
-    if (startBlank2) startBlank2.onclick = openBlankComposer;
+    // Sessions "New" button is wired below via addEventListener (dropdown)
+
+    // Sessions "New" dropdown (agent behaviors)
+    // NOTE: attach helpers to `window` so `refreshAgents()` can call them.
+    const newBtn = $('#startBlankSessionBtn');
+    const menu = $('#newSessionMenu');
+
+    window.setSessionNewMenuOpen = function setSessionNewMenuOpen(open) {
+      state._newSessionMenuOpen = !!open;
+      if (!menu || !newBtn) return;
+      menu.hidden = !state._newSessionMenuOpen;
+      newBtn.setAttribute('aria-expanded', String(state._newSessionMenuOpen));
+      newBtn.classList.toggle('menuOpen', state._newSessionMenuOpen);
+      if (!state._newSessionMenuOpen) hideComposerAgentTooltip();
+    }
+
+    window.renderNewSessionMenu = function renderNewSessionMenu() {
+      if (!menu) return;
+      menu.innerHTML = '';
+
+      // Must match the footer "Choose behavior" list exactly.
+      const agents = orderedComposerAgents();
+
+      if (!agents.length) {
+        const empty = document.createElement('div');
+        empty.className = 'dropdownEmpty';
+        empty.textContent = 'No agents available.';
+        menu.appendChild(empty);
+        return;
+      }
+
+      for (const agent of agents) {
+        const id = String(agent.agent_id || '').trim();
+        if (!id) continue;
+        const item = document.createElement('button');
+        item.type = 'button';
+        item.className = 'dropdownItem';
+        item.setAttribute('role', 'menuitem');
+        const label = composerBehaviorLabel(agent) || id;
+        item.innerHTML = `<div class="dropdownItemTitle">${escHtml(label)}</div>`;
+        item.addEventListener('mouseenter', () => showComposerAgentTooltip(item, agent));
+        item.addEventListener('mouseleave', hideComposerAgentTooltip);
+        item.addEventListener('focus', () => showComposerAgentTooltip(item, agent));
+        item.addEventListener('blur', hideComposerAgentTooltip);
+
+        item.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          hideComposerAgentTooltip();
+          window.setSessionNewMenuOpen(false);
+          // Start a fresh draft using this behavior; existing sessions remain in the list.
+          openBlankComposer(id);
+        };
+        menu.appendChild(item);
+      }
+    }
+
+    // wire up clicks (avoid multiple `.onclick = ...` assignments overwriting each other)
+    if (newBtn && menu) {
+      // Populate menu now (in case agents are already loaded)
+      window.renderNewSessionMenu();
+
+      newBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.setSessionNewMenuOpen(menu.hidden); // toggle
+      });
+
+      document.addEventListener('click', () => window.setSessionNewMenuOpen(false));
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') window.setSessionNewMenuOpen(false);
+      });
+      menu.addEventListener('click', (e) => e.stopPropagation());
+    }
 
     $('#refreshFilesBtn').onclick = async () => { await refreshWorkspace(); };
     $('#setWorkspaceBtn').onclick = async () => { await chooseWorkspaceFolder(); };
@@ -6427,6 +6513,15 @@ body::before {
 .btn:hover { border-color: #bbb; }
 .btn.primary { background: #0b57d0; border-color: #0b57d0; color: #fff; }
 .btn.danger { border-color: #cc3a3a; color: #cc3a3a; }
+
+/* Dropdown menu (used by Sessions -> New) */
+.dropdown { position: relative; display: inline-block; }
+.dropdownMenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 120; min-width: 260px; max-width: min(360px, 92vw); max-height: min(420px, 70vh); overflow: auto; padding: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--panelSolid); box-shadow: 0 14px 40px rgba(0,0,0,0.16); }
+.dropdownItem { width: 100%; border: 0; background: transparent; color: var(--text); border-radius: 10px; padding: 10px 10px; cursor: pointer; text-align: left; font: inherit; }
+.dropdownItem:hover { background: rgba(11,87,208,0.08); }
+.dropdownItemTitle { font-weight: 700; font-size: 13px; line-height: 1.2; }
+.dropdownItemDesc { color: var(--muted); font-size: 12px; line-height: 1.35; margin-top: 2px; }
+.dropdownEmpty { padding: 10px; color: var(--muted); font-size: 12px; }
 .btn.danger:hover { background: rgba(204,58,58,0.06); }
 
 .pill { font-size: 11px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: #fff; color: var(--muted); }
@@ -7214,11 +7309,13 @@ textarea.input { width: 100%; box-sizing: border-box; resize: vertical; }
         </nav>
       </div>
     </div>
-
     <div class="section">
       <div class="row" style="margin-bottom: 8px">
         <div class="sectionHead" style="margin:0">Sessions</div>
-        <button class="btn primary" id="startBlankSessionBtn" type="button">New</button>
+        <div class="dropdown" id="newSessionDropdown">
+          <button class="btn primary" id="startBlankSessionBtn" type="button" aria-haspopup="menu" aria-expanded="false">New</button>
+          <div class="dropdownMenu" id="newSessionMenu" role="menu" aria-label="Create a new session" hidden></div>
+        </div>
       </div>
       <div id="sessionList"></div>
     </div>
