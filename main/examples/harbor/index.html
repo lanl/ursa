@@ -1,0 +1,2779 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+        <link rel="canonical" href="https://lanl.github.io/ursa/main/examples/harbor/">
+      
+      
+      
+      
+      <link rel="icon" href="../../assets/favicon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.6.21">
+    
+    
+      
+        <title>Run URSA with Harbor - URSA</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.2a3383ac.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+      <link rel="stylesheet" href="../../stylesheets/example-filter.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+    
+  </head>
+  
+  
+    <body dir="ltr">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#run-ursa-with-harbor" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+  You are not viewing the latest published version of the documentation.
+  <a href="../../..">
+    <strong>Go to the latest version.</strong>
+  </a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),base=new URL("../.."),outdated=__md_get("__outdated",sessionStorage,base);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="URSA" class="md-header__button md-logo" aria-label="URSA" data-md-component="logo">
+      
+  <img src="../../assets/favicon.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            URSA
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Run URSA with Harbor
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/lanl/ursa" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.0.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="URSA" class="md-nav__button md-logo" aria-label="URSA" data-md-component="logo">
+      
+  <img src="../../assets/favicon.png" alt="logo">
+
+    </a>
+    URSA
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/lanl/ursa" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.0.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    GitHub
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Home
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    Getting Started
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            Getting Started
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/tui/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    TUI
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/dashboard/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Web Dashboard
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/python-scripts/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Python Scripts
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/plan-execute-yaml/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Plan-Execute From YAML
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../getting-started/mcp-server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    MCP Server
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Examples
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_4" >
+        
+          
+          <label class="md-nav__link" for="__nav_4" id="__nav_4_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    Configuration
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_4_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_4">
+            <span class="md-nav__icon md-icon"></span>
+            Configuration
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Models and inference providers
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/secrets/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Secrets
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/files-and-env/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Files, CLI flags, and environment variables
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../configuration/mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    MCP server configuration
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_5" >
+        
+          
+          <label class="md-nav__link" for="__nav_5" id="__nav_5_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    Persistence
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_5_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_5">
+            <span class="md-nav__icon md-icon"></span>
+            Persistence
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../persistence/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../persistence/named-agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Named agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../persistence/groups-and-security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Groups and endpoint security
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../persistence/rag/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    RAG collections
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../persistence/checkpoints-and-sharing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Checkpoints and sharing
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../persistence/quick-reference/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Quick reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        
+          
+          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    Agents
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6">
+            <span class="md-nav__icon md-icon"></span>
+            Agents
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/chat/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Chat Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_6_3" id="__nav_6_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    Acquisition Agents
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_6_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_6_3">
+            <span class="md-nav__icon md-icon"></span>
+            Acquisition Agents
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/acquisition/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/acquisition/arxiv/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    arXiv Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/acquisition/osti/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    OSTI Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/acquisition/web-search/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Web Search Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/deep-review/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Deep Review Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/dsi/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    DSI Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/execution/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Execution Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/git-go/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Git Go Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/hypothesizer/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Hypothesizer Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/lammps/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    LAMMPS Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/planning/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Planning Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/planning-execution/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Planning and Execution Agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../agents/composing-agent-nodes/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Composing agent nodes
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_7" >
+        
+          
+          <label class="md-nav__link" for="__nav_7" id="__nav_7_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    Environments
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_7_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_7">
+            <span class="md-nav__icon md-icon"></span>
+            Environments
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../environments/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Overview
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../environments/agent-teams/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent Teams
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../environments/agent-symposia/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Agent Symposia
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../environments/visualization/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Visualizing Environment Runs
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_8" id="__nav_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    Best Practices
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_8">
+            <span class="md-nav__icon md-icon"></span>
+            Best Practices
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../sandbox/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Command sandbox
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../best-practices/sandboxing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Sandboxing and information control
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../best-practices/contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Contributing
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    Reference
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9">
+            <span class="md-nav__icon md-icon"></span>
+            Reference
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    CLI reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/administration/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Managed setup defaults
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/mcp/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    MCP reference
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/logging_events/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Event logging
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/metrics/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Metrics
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/otel/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    OpenTelemetry export
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/plan-execute-checkpointing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Plan-Execute checkpointing
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9_8" >
+        
+          
+          <label class="md-nav__link" for="__nav_9_8" id="__nav_9_8_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    Tutorials and examples
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_9_8_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9_8">
+            <span class="md-nav__icon md-icon"></span>
+            Tutorials and examples
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/tutorials/arxiv-execution/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Combining arXiv agent and execution agent
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/tutorials/neutron-star/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Neutron Star
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9_9" >
+        
+          
+          <label class="md-nav__link" for="__nav_9_9" id="__nav_9_9_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    API Reference
+    
+  </span>
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_9_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9_9">
+            <span class="md-nav__icon md-icon"></span>
+            API Reference
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/agents/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    agents
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/workflows/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    workflows
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/environments/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    environments
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/prompt-library/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    prompt_library
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/tools/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    tools
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/util/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    util
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#run-a-task" class="md-nav__link">
+    <span class="md-ellipsis">
+      Run a task
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Run a task">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#add-a-task" class="md-nav__link">
+    <span class="md-ellipsis">
+      Add a task
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#configure-ursa" class="md-nav__link">
+    <span class="md-ellipsis">
+      Configure URSA
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#advanced-installation" class="md-nav__link">
+    <span class="md-ellipsis">
+      Advanced installation
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#singularity-environment" class="md-nav__link">
+    <span class="md-ellipsis">
+      Singularity environment
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Singularity environment">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#staging-downloads-and-package-mirrors" class="md-nav__link">
+    <span class="md-ellipsis">
+      Staging downloads and package mirrors
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#agent-install-layers" class="md-nav__link">
+    <span class="md-ellipsis">
+      Agent install layers
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#compose-and-networking" class="md-nav__link">
+    <span class="md-ellipsis">
+      Compose and networking
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#allowlisted-networking-and-model-access" class="md-nav__link">
+    <span class="md-ellipsis">
+      Allowlisted networking and model access
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#configure-other-agents" class="md-nav__link">
+    <span class="md-ellipsis">
+      Configure other agents
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#artifact-retention" class="md-nav__link">
+    <span class="md-ellipsis">
+      Artifact retention
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Artifact retention">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#preview-resume-and-restore" class="md-nav__link">
+    <span class="md-ellipsis">
+      Preview, resume, and restore
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+  <nav class="md-tags" >
+    
+      
+      
+      
+        <span class="md-tag">beginner</span>
+      
+    
+      
+      
+      
+        <span class="md-tag">execution-agent</span>
+      
+    
+      
+      
+      
+        <span class="md-tag">guided</span>
+      
+    
+  </nav>
+
+
+
+<h1 id="run-ursa-with-harbor"><a aria-label="View this example on GitHub" class="example-github-link" href="https://github.com/lanl/ursa/tree/main/examples/harbor" title="View this example on GitHub"><span class="twemoji"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.0.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg></span></a> Run URSA with Harbor<a class="headerlink" href="#run-ursa-with-harbor" title="Permanent link">&para;</a></h1>
+<p>This example connects URSA's <code>ExecutionAgent</code> to
+<a href="https://www.harborframework.com/docs/core-concepts">Harbor</a> and includes
+GPAW, Parthenon, and PyTorch installation tasks.</p>
+<h2 id="run-a-task">Run a task<a class="headerlink" href="#run-a-task" title="Permanent link">&para;</a></h2>
+<p>From this directory, install Python 3.12+, <a href="https://docs.astral.sh/uv/">uv</a>,
+and Docker for Harbor's default environment. Set a provider credential, then:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">OPENAI_API_KEY</span><span class="o">=</span>...
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>uv<span class="w"> </span>run<span class="w"> </span>harbor<span class="w"> </span>run<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a><span class="w">  </span>--path<span class="w"> </span>benchmark/tasks/install-pytorch<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a><span class="w">  </span>--agent<span class="w"> </span>ursa.integrations.harbor:UrsaHarborAgent<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-5" name="__codelineno-0-5" href="#__codelineno-0-5"></a><span class="w">  </span>--agent-kwarg<span class="w"> </span><span class="nv">config</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$PWD</span><span class="s2">/ursa.yaml&quot;</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-0-6" name="__codelineno-0-6" href="#__codelineno-0-6"></a><span class="w">  </span>--model<span class="w"> </span>openai/openai:gpt-5.4-nano
+</code></pre></div>
+<p>A successful task reports reward <code>1</code>; inspect results with <code>uv run harbor view
+jobs</code>. Use <code>--path benchmark/tasks</code> to run all included tasks.</p>
+<p>To continue a completed trial locally, run:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>uv<span class="w"> </span>run<span class="w"> </span>harbor<span class="w"> </span>trial<span class="w"> </span>handoff<span class="w"> </span>jobs/&lt;job&gt;/&lt;trial&gt;
+</code></pre></div>
+<p>Handoff imports the trial checkpoint into its recorded, existing URSA group and
+opens the TUI; the task container's files are not copied into the workspace.</p>
+<h3 id="add-a-task">Add a task<a class="headerlink" href="#add-a-task" title="Permanent link">&para;</a></h3>
+<p>Start with Harbor's generator, then follow its task tutorial and reference for
+the generated instruction, environment, task, and verifier files:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>uv<span class="w"> </span>run<span class="w"> </span>harbor<span class="w"> </span>task<span class="w"> </span>init<span class="w"> </span>--tasks-dir<span class="w"> </span>benchmark/tasks<span class="w"> </span>my-org/my-task
+</code></pre></div>
+<p>The official <a href="https://www.harborframework.com/docs/tasks/task-tutorial">task tutorial</a>,
+<a href="https://www.harborframework.com/docs/tasks">format reference</a>, and
+<a href="https://www.harborframework.com/docs/tasks/publishing">publishing guide</a> cover
+authoring and sharing tasks.</p>
+<h3 id="configure-ursa">Configure URSA<a class="headerlink" href="#configure-ursa" title="Permanent link">&para;</a></h3>
+<p>Harbor models use <code>&lt;inference-provider&gt;/&lt;model-provider&gt;:&lt;model-name&gt;</code>, such
+as <code>ollama/ollama:gemma4:latest</code>. The inference provider must exist in
+<code>ursa.yaml</code>; its <code>model_provider</code> allows omitting the model-provider prefix.
+<code>--model</code> replaces the configured model, and Harbor
+<code>[[environment.mcp_servers]]</code> entries are attached automatically. See the
+<a href="https://www.harborframework.com/docs/tutorials/mcp-server-task">MCP task tutorial</a>.</p>
+<h3 id="advanced-installation">Advanced installation<a class="headerlink" href="#advanced-installation" title="Permanent link">&para;</a></h3>
+<p>The adapter installs Python and URSA with <code>uv</code> inside each task container.
+<code>ursa_install_spec</code> must be a <a href="https://peps.python.org/pep-0508/">PEP 508 requirement</a>
+for <code>ursa-ai</code>. It defaults to the host checkout or installed version.</p>
+<table>
+<thead>
+<tr>
+<th>Source</th>
+<th><code>ursa_install_spec</code> example</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Package version</td>
+<td><code>ursa-ai==0.17.3</code></td>
+</tr>
+<tr>
+<td>Git revision</td>
+<td><code>ursa-ai @ git+https://github.com/lanl/ursa.git@main</code></td>
+</tr>
+<tr>
+<td>Local checkout</td>
+<td><code>ursa-ai @ file:///absolute/path/to/ursa</code></td>
+</tr>
+<tr>
+<td>Local wheel</td>
+<td><code>ursa-ai @ file:///absolute/path/to/ursa_ai-0.17.3-py3-none-any.whl</code></td>
+</tr>
+<tr>
+<td>Local sdist</td>
+<td><code>ursa-ai @ file:///absolute/path/to/ursa_ai-0.17.3.tar.gz</code></td>
+</tr>
+</tbody>
+</table>
+<p>Quote the whole kwarg, including the package name and <code>@</code> for URL references;
+bare paths and bare Git URLs are not requirements. Use <code>Path(...).resolve().as_uri()</code>
+to create a file URL with spaces or platform-specific paths encoded correctly.
+Local sources are uploaded before installation; checkouts exclude Git-ignored
+and common secret files. An implicit host checkout is built into a wheel first.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a>uv<span class="w"> </span>run<span class="w"> </span>harbor<span class="w"> </span>run<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="w">  </span>--path<span class="w"> </span>benchmark/tasks/install-pytorch<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="w">  </span>--agent<span class="w"> </span>ursa.integrations.harbor:UrsaHarborAgent<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4" href="#__codelineno-3-4"></a><span class="w">  </span>--agent-kwarg<span class="w"> </span><span class="nv">config</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$PWD</span><span class="s2">/ursa.yaml&quot;</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5" href="#__codelineno-3-5"></a><span class="w">  </span>--model<span class="w"> </span>openai/openai:gpt-5.4-nano<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6" href="#__codelineno-3-6"></a><span class="w">  </span>--agent-kwarg<span class="w"> </span><span class="s1">&#39;ursa_install_spec=ursa-ai @ file:///absolute/path/to/ursa&#39;</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7" href="#__codelineno-3-7"></a><span class="w">  </span>--agent-kwarg<span class="w"> </span><span class="nv">ursa_extras</span><span class="o">=</span>image<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-3-8" name="__codelineno-3-8" href="#__codelineno-3-8"></a><span class="w">  </span>--agent-kwarg<span class="w"> </span><span class="s1">&#39;extra_packages=[&quot;numpy&quot;, &quot;scipy&quot;]&#39;</span>
+</code></pre></div>
+<p>Requirement extras and environment markers are preserved; the <code>harbor</code> extra
+is always added. <code>ursa_extras</code> adds extras, and <code>extra_packages</code> installs
+additional requirements alongside URSA.</p>
+<p>The agent's native <code>config</code> is the complete URSA configuration before Harbor's
+model and MCP layer are applied.
+Secret and keyring references resolve on the host; only generated environment
+references reach the runner, never host config or keyring files. Trial output
+includes <code>agent/ursa.log</code>, lifecycle records in <code>agent/ursa.jsonl</code> (including
+chat token usage), and <code>agent/ursa_result.out</code>.</p>
+<h2 id="singularity-environment">Singularity environment<a class="headerlink" href="#singularity-environment" title="Permanent link">&para;</a></h2>
+<p>Use this environment for direct runs:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>--env<span class="w"> </span>ursa.integrations.harbor.singularity:DockerfileSingularityEnvironment
+</code></pre></div>
+<p>It builds <code>environment/Dockerfile</code> with Buildah, Podman, or Docker and converts
+it to a SIF; no Apptainer definition is needed. Compute nodes need <code>apptainer</code>
+or <code>singularity</code> plus one builder (Docker also needs a running daemon and
+socket access). SIFs cache by build context in <code>$XDG_CACHE_HOME/ursa/harbor/sif</code>
+or <code>~/.cache/ursa/harbor/sif</code>; concurrent builds share a lock. Set
+<code>URSA_HARBOR_SIF_CACHE</code>, pass the environment constructor's
+<code>singularity_image_cache_dir</code>, or use <code>prebuild --image-cache-dir</code> to choose a
+shared cache.</p>
+<p><code>singularity_fakeroot</code> defaults to <code>None</code>: fakeroot is enabled with Apptainer
+and disabled with Singularity. Passing
+<code>--environment-kwarg singularity_fakeroot=true</code> or
+<code>--environment-kwarg singularity_fakeroot=false</code> overrides this choice.
+Apptainer is preferred when both runtimes are installed. A failed build or task
+command that reports requiring root under Singularity warns that switching to
+Apptainer may help.</p>
+<p>With Apptainer fakeroot, writable overlays are created by
+<code>apptainer overlay create --fakeroot --sparse</code> so their ownership matches the
+container's user namespace. Overlay size follows <code>[environment].storage_mb</code>
+(default 1024 MiB); Apptainer requires at least 64 MiB. Singularity and runs
+without fakeroot retain the host-created ext3 overlay.
+In single-UID fakeroot namespaces, APT runs as root and installs required
+dependencies without optional recommendations, whose service accounts may
+require unavailable UIDs. Explicit <code>apt-get --install-recommends</code> overrides this.
+Runtime overlays and work directories honor <code>APPTAINER_TMPDIR</code> (with
+<code>SINGULARITY_TMPDIR</code> as a fallback), or <code>SINGULARITY_TMPDIR</code> for Singularity,
+before the system temporary directory. Point these at node-local storage on
+HPC systems; download archives can still use a shared <code>TMPDIR</code>.</p>
+<p>Set <code>APPTAINER_CONFIGDIR</code> and <code>APPTAINER_CACHEDIR</code> to keep instance metadata,
+logs, and downloads off your home quota (use the <code>SINGULARITY_</code> equivalents for
+Singularity). Set <code>XDG_CACHE_HOME</code> for URSA's other caches and
+<code>URSA_HARBOR_PROXY_TMPDIR</code> for private proxy sockets, which otherwise use <code>/tmp</code>.
+Create these directories before launching jobs. Keep the proxy directory path
+short enough that its <code>ursa-net-XXXXXXXX/host.sock</code> suffix fits the platform's
+Unix socket path limit.</p>
+<p>Validate tasks against URSA's Singularity constraints, or warm the SIF cache,
+without running an agent:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>uv<span class="w"> </span>run<span class="w"> </span>-m<span class="w"> </span>ursa.integrations.harbor<span class="w"> </span>validate<span class="w"> </span>benchmark/tasks
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>uv<span class="w"> </span>run<span class="w"> </span>-m<span class="w"> </span>ursa.integrations.harbor<span class="w"> </span>prebuild<span class="w"> </span>benchmark/tasks
+</code></pre></div>
+<p>Prebuild includes separate verifier environments and every Compose service:
+Dockerfile builds are built, and <code>image:</code> references are fetched as local SIFs.
+Runs reuse these files from the same cache without contacting the registry.
+Use <code>prebuild --force</code> to rebuild Dockerfiles and refresh fetched images.</p>
+<h3 id="staging-downloads-and-package-mirrors">Staging downloads and package mirrors<a class="headerlink" href="#staging-downloads-and-package-mirrors" title="Permanent link">&para;</a></h3>
+<p>When a cluster cannot reach a download site, stage exact build inputs on a
+connected machine using a JSON manifest:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="p">{</span>
+<a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a><span class="w">  </span><span class="nt">&quot;version&quot;</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="w">  </span><span class="nt">&quot;files&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span>
+<a id="__codelineno-6-4" name="__codelineno-6-4" href="#__codelineno-6-4"></a><span class="w">    </span><span class="nt">&quot;path&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;docs/manual.pdf&quot;</span><span class="p">,</span>
+<a id="__codelineno-6-5" name="__codelineno-6-5" href="#__codelineno-6-5"></a><span class="w">    </span><span class="nt">&quot;url&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;https://example.org/manual.pdf&quot;</span><span class="p">,</span>
+<a id="__codelineno-6-6" name="__codelineno-6-6" href="#__codelineno-6-6"></a><span class="w">    </span><span class="nt">&quot;sha256&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;&lt;64-character SHA-256 of the expected file&gt;&quot;</span>
+<a id="__codelineno-6-7" name="__codelineno-6-7" href="#__codelineno-6-7"></a><span class="w">  </span><span class="p">}]</span>
+<a id="__codelineno-6-8" name="__codelineno-6-8" href="#__codelineno-6-8"></a><span class="p">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>uv<span class="w"> </span>run<span class="w"> </span>-m<span class="w"> </span>ursa.integrations.harbor<span class="w"> </span>prefetch<span class="w"> </span>downloads.json<span class="w"> </span>--directory<span class="w"> </span>downloads
+<a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a><span class="c1"># Transfer downloads/ to the cluster, then verify without network access:</span>
+<a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a>uv<span class="w"> </span>run<span class="w"> </span>-m<span class="w"> </span>ursa.integrations.harbor<span class="w"> </span>prefetch<span class="w"> </span>downloads.json<span class="w"> </span>--directory<span class="w"> </span>downloads<span class="w"> </span>--offline
+</code></pre></div>
+<p><code>--mirror https://mirror.example/build-inputs/</code> or <code>--mirror /shared/downloads</code>
+uses the manifest's relative paths at that mirror. Existing matching files are
+reused; partial or mismatched downloads never replace an existing file. Copy
+staged inputs into each task's build context and use Dockerfile <code>COPY</code> instructions
+instead of downloading them. Prebuild does not rewrite arbitrary Dockerfiles.</p>
+<p>Agent installations inside Apptainer/Singularity inherit explicit host package
+source settings: <code>UV_DEFAULT_INDEX</code>, <code>UV_INDEX</code>, <code>UV_INDEX_URL</code>,
+<code>UV_EXTRA_INDEX_URL</code>, <code>UV_FIND_LINKS</code>, <code>UV_NO_INDEX</code>, <code>UV_OFFLINE</code>,
+<code>UV_PYTHON_INSTALL_MIRROR</code>, <code>PIP_INDEX_URL</code>, <code>PIP_EXTRA_INDEX_URL</code>,
+<code>PIP_FIND_LINKS</code>, <code>PIP_NO_INDEX</code>, <code>NPM_CONFIG_REGISTRY</code> (or its lowercase form),
+and <code>JULIA_PKG_SERVER</code>. <code>UV_CONCURRENT_DOWNLOADS</code>, <code>UV_HTTP_TIMEOUT</code>, and
+<code>UV_HTTP_RETRIES</code> also propagate, so installations can tolerate a slower proxy.
+For example, serve a wheelhouse over HTTP and set
+<code>UV_FIND_LINKS=https://mirror.example/wheels/</code> and <code>UV_NO_INDEX=1</code>. Include all
+transitive dependencies and wheels for the container's Python/platform. Local
+paths must also be mounted at the same container path. Python interpreter,
+OS-package, and native agent downloads need their own sources or cached install
+layers; a wheelhouse alone does not cover them. Dockerfile package sources must
+be configured in the Dockerfile itself.</p>
+<p>Explicit per-command environment settings override these host defaults.
+Package source settings participate in the agent install layer cache key; use
+the same settings during prebuild and runs.</p>
+<h3 id="agent-install-layers">Agent install layers<a class="headerlink" href="#agent-install-layers" title="Permanent link">&para;</a></h3>
+<p>Prebuild can cache the complete installation, including system packages and
+installed binaries, in a read-only overlay:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">URSA_HARBOR_AGENT_CACHE</span><span class="o">=</span><span class="s2">&quot;/shared/</span><span class="nv">$USER</span><span class="s2">/ursa-agent-layers&quot;</span>
+<a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>uv<span class="w"> </span>run<span class="w"> </span>-m<span class="w"> </span>ursa.integrations.harbor<span class="w"> </span>prebuild<span class="w"> </span>benchmark/tasks<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">  </span>--agent<span class="w"> </span>goose<span class="w"> </span>--agent<span class="w"> </span>claude-code<span class="w"> </span>--agent<span class="w"> </span>codex
+</code></pre></div>
+<p>Each installer runs in a fresh environment based on the task's main SIF, without
+trial mounts, model credentials, inference, or verification. Only a successfully
+installed, stopped overlay is published. Concurrent prebuilds share a lock.
+Build overlays have at least 4 GiB of sparse capacity for temporary installer
+files; this does not change the trial's writable storage setting.
+Layers are keyed by the base image contents, agent/version, Harbor/runtime
+version, fakeroot setting, host user/home, and working directory. Use the same
+per-user cache on the prebuild and compute nodes.</p>
+<p>Select a layer when starting the environment and use URSA's installed-agent
+adapter so Harbor skips installation:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>harbor<span class="w"> </span>run<span class="w"> </span>--path<span class="w"> </span>benchmark/tasks/example<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">  </span>--agent<span class="w"> </span>ursa.integrations.harbor.installed_agents:Goose<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">  </span>--model<span class="w"> </span>provider/model<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="w">  </span>--env<span class="w"> </span>ursa.integrations.harbor.singularity:DockerfileSingularityEnvironment<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-9-5" name="__codelineno-9-5" href="#__codelineno-9-5"></a><span class="w">  </span>--environment-kwarg<span class="w"> </span><span class="nv">singularity_agent</span><span class="o">=</span>goose
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Prebuild / <code>singularity_agent</code> name</th>
+<th>Harbor agent import path</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>ursa</code></td>
+<td><code>ursa.integrations.harbor:UrsaHarborAgent</code></td>
+</tr>
+<tr>
+<td><code>goose</code></td>
+<td><code>ursa.integrations.harbor.installed_agents:Goose</code></td>
+</tr>
+<tr>
+<td><code>claude-code</code></td>
+<td><code>ursa.integrations.harbor.installed_agents:ClaudeCode</code></td>
+</tr>
+<tr>
+<td><code>codex</code></td>
+<td><code>ursa.integrations.harbor.installed_agents:Codex</code></td>
+</tr>
+</tbody>
+</table>
+<p>Each trial mounts a private sparse copy of the cached installation read-only
+beneath its own writable overlay; its writable Harbor directories are seeded
+from that combined image. Filesystems that support reflinks share the copy's
+unchanged blocks. The private copy also isolates filesystem mount metadata.
+Trial changes never update the cached layer. An absent or mismatched layer fails
+with instructions to prebuild it. The adapters retain normal Harbor installation
+when no layer is selected. The original Harbor <code>goose</code> agent unconditionally
+reinstalls, so use the adapter to benefit from the cached installation.
+Separate verifier environments retain their own images without the agent layer.</p>
+<p>For URSA, prebuild with <code>--agent ursa</code>, then add
+<code>--environment-kwarg singularity_agent=ursa</code> to your usual URSA Harbor run.
+The existing <code>UrsaHarborAgent</code> handles reuse directly. Its default install source
+is the current checkout or installed package. Each trial still prepares its own
+native configuration, model settings, and secret references; these are not cached.</p>
+<p>To customize the URSA installation, pass <code>--agent-kwarg</code> to prebuild (with one
+<code>--agent</code>). Supported options are <code>ursa_install_spec</code> (a PEP 508 requirement),
+<code>ursa_extras</code>, and <code>extra_packages</code>. Match those options in both the runtime
+agent kwargs and the environment's <code>singularity_agent_kwargs</code> JSON object:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>uv<span class="w"> </span>run<span class="w"> </span>-m<span class="w"> </span>ursa.integrations.harbor<span class="w"> </span>prebuild<span class="w"> </span>benchmark/tasks<span class="w"> </span>--agent<span class="w"> </span>ursa<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-2" name="__codelineno-10-2" href="#__codelineno-10-2"></a><span class="w">  </span>--agent-kwarg<span class="w"> </span><span class="s1">&#39;ursa_install_spec=ursa-ai==0.17.3&#39;</span>
+<a id="__codelineno-10-3" name="__codelineno-10-3" href="#__codelineno-10-3"></a>
+<a id="__codelineno-10-4" name="__codelineno-10-4" href="#__codelineno-10-4"></a>harbor<span class="w"> </span>run<span class="w"> </span>--path<span class="w"> </span>benchmark/tasks/example<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-5" name="__codelineno-10-5" href="#__codelineno-10-5"></a><span class="w">  </span>--agent<span class="w"> </span>ursa.integrations.harbor:UrsaHarborAgent<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-6" name="__codelineno-10-6" href="#__codelineno-10-6"></a><span class="w">  </span>--model<span class="w"> </span>provider/model<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-7" name="__codelineno-10-7" href="#__codelineno-10-7"></a><span class="w">  </span>--agent-kwarg<span class="w"> </span><span class="s1">&#39;ursa_install_spec=ursa-ai==0.17.3&#39;</span><span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-8" name="__codelineno-10-8" href="#__codelineno-10-8"></a><span class="w">  </span>--env<span class="w"> </span>ursa.integrations.harbor.singularity:DockerfileSingularityEnvironment<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-9" name="__codelineno-10-9" href="#__codelineno-10-9"></a><span class="w">  </span>--environment-kwarg<span class="w"> </span><span class="nv">singularity_agent</span><span class="o">=</span>ursa<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-10-10" name="__codelineno-10-10" href="#__codelineno-10-10"></a><span class="w">  </span>--environment-kwarg<span class="w"> </span><span class="s1">&#39;singularity_agent_kwargs={&quot;ursa_install_spec&quot;:&quot;ursa-ai==0.17.3&quot;}&#39;</span>
+</code></pre></div>
+<p>URSA layers also track the package requirement, extras, additional packages,
+Python/uv versions, and local source contents. Source changes require a new
+prebuild. Use <code>--force</code> to refresh an unpinned remote requirement.</p>
+<p>Use <code>--agent NAME@VERSION</code> during prebuild and
+<code>--environment-kwarg singularity_agent=NAME@VERSION</code> with
+<code>--agent-kwarg version=VERSION</code> during the run. Version strings are forwarded to
+Harbor's installer unchanged. For URSA, select versions through
+<code>ursa_install_spec</code> instead. <code>--agent-install-timeout-sec</code> adjusts the
+1800-second limit per installer. Prebuild honors the task's setup network policy;
+run it where installation is allowed, then reuse the layer for offline setup.
+Match any runtime fakeroot override with prebuild's <code>--fakeroot</code> or
+<code>--no-fakeroot</code>.</p>
+<p>The default cache is <code>$XDG_CACHE_HOME/ursa/harbor/agents</code> or
+<code>~/.cache/ursa/harbor/agents</code>. Override it with <code>URSA_HARBOR_AGENT_CACHE</code>,
+prebuild's <code>--agent-cache-dir</code>, or the environment's
+<code>singularity_agent_cache_dir</code>. <code>prebuild --force</code> rebuilds both images and the
+selected install layers. Omit <code>--agent</code> to build only images. Cached layers
+persist independently of artifact retention; clear them only when no trials or
+prebuilds are running.</p>
+<p>Dockerfile builds try available builders in order: Buildah, Podman, then Docker.
+Set <code>URSA_HARBOR_BUILDER=buildah</code>, <code>podman</code>, or <code>docker</code> to use only that builder;
+a path to an executable with one of those names is also accepted. An unavailable
+or failing selected builder produces an error without falling back. Unset or
+empty restores automatic selection. Valid cached images are reused regardless
+of the builder setting.</p>
+<h3 id="compose-and-networking">Compose and networking<a class="headerlink" href="#compose-and-networking" title="Permanent link">&para;</a></h3>
+<p><code>environment/docker-compose.yaml</code> starts sidecars through
+<a href="https://singularityhub.github.io/singularity-compose/"><code>singularity-compose</code></a>.
+The <code>main</code> service may use an image or a Dockerfile build; verifier overlays
+are resolved relative to their overlay file. The adapter supports images,
+Dockerfile builds, list <code>depends_on</code>, commands, bind mounts, TCP ports,
+replicas, environment, <code>env_file</code>, and per-service artifacts. Unsupported
+Compose features fail before launch; consult Harbor's
+<a href="https://docs.harborframework.com/core-concepts/tasks/multi-container">multi-container guide</a>
+and the <a href="https://github.com/singularityhub/singularity-compose/blob/master/docs/spec/spec-2.0.md"><code>singularity-compose</code> specification</a>.
+Apptainer and SingularityCE work without a system-wide <code>singularity</code> alias;
+the host runtime needs fakeroot CNI networking.</p>
+<p>The adapter supports Harbor <code>public</code>, <code>no-network</code>, and HTTP/HTTPS <code>allowlist</code>
+policies. The <code>[environment]</code> policy is the setup baseline; omitted agent and
+verifier phase policies inherit it:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a><span class="k">[environment]</span>
+<a id="__codelineno-11-2" name="__codelineno-11-2" href="#__codelineno-11-2"></a><span class="n">network_mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;public&quot;</span>
+<a id="__codelineno-11-3" name="__codelineno-11-3" href="#__codelineno-11-3"></a>
+<a id="__codelineno-11-4" name="__codelineno-11-4" href="#__codelineno-11-4"></a><span class="k">[agent]</span>
+<a id="__codelineno-11-5" name="__codelineno-11-5" href="#__codelineno-11-5"></a><span class="n">network_mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;allowlist&quot;</span>
+<a id="__codelineno-11-6" name="__codelineno-11-6" href="#__codelineno-11-6"></a><span class="n">allowed_hosts</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="s2">&quot;api.openai.com&quot;</span><span class="p">,</span><span class="w"> </span><span class="s2">&quot;*.python.org&quot;</span><span class="p">]</span>
+<a id="__codelineno-11-7" name="__codelineno-11-7" href="#__codelineno-11-7"></a>
+<a id="__codelineno-11-8" name="__codelineno-11-8" href="#__codelineno-11-8"></a><span class="k">[verifier]</span>
+<a id="__codelineno-11-9" name="__codelineno-11-9" href="#__codelineno-11-9"></a><span class="n">network_mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">&quot;no-network&quot;</span>
+</code></pre></div>
+<p>Before each phase it restarts the same SIF with the requested policy, preserving
+its writable overlay and Harbor binds. Keep the overlay enabled:
+<code>singularity_overlay=false</code> disables phase changes. Restricted policies are
+unavailable for Compose projects with sidecars.</p>
+<h3 id="allowlisted-networking-and-model-access">Allowlisted networking and model access<a class="headerlink" href="#allowlisted-networking-and-model-access" title="Permanent link">&para;</a></h3>
+<p>An <code>allowlist</code> policy automatically starts a host-side proxy and a loopback
+bridge inside the container. This also applies when Harbor adds a known LLM
+endpoint to a restricted agent policy, including <code>no-network</code>. No separate proxy
+flag or process is needed. Model credentials stay as configured.
+When resolving URSA profiles with a configured embedding endpoint, <code>resolve_run</code>
+allows both chat and embedding hosts, including endpoints inherited from named
+inference providers. Its CLI arguments preserve these allowances.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>agent -&gt; container loopback HTTP proxy -&gt; bind-mounted Unix socket
+<a id="__codelineno-12-2" name="__codelineno-12-2" href="#__codelineno-12-2"></a>      -&gt; host-side allowlist -&gt; upstream HTTP/HTTPS service
+</code></pre></div>
+<p>The container runs with <code>--net --network none</code>. The integration sets uppercase
+and lowercase <code>HTTP_PROXY</code>, <code>HTTPS_PROXY</code>, and <code>ALL_PROXY</code>. <code>NO_PROXY</code> keeps
+localhost requests inside the container, so agents can test local services.
+Clients must honor these settings. Direct external network access remains
+unavailable. Phase changes stop the bridge and
+close existing proxy connections before applying the next policy; model access
+added for the agent does not carry into an offline verifier phase.</p>
+<p>For model APIs on the host's loopback interface, the URSA adapter and the Goose,
+Claude Code, and Codex adapters listed above automatically create dedicated
+forwards and substitute their ports in the runtime model URLs. Use those
+adapters even without an install cache when connecting to host-local models.
+These registered model forwards connect directly to the container host, even
+when other traffic uses an upstream SOCKS proxy.
+The forwards preserve API paths, TLS certificate verification, and streaming;
+unrelated container-local services continue to work. Each phase gets fresh
+forwards under its current allowlist.</p>
+<p>Rules follow Harbor's host-based policy: exact DNS names, <code>*.example.com</code>
+(subdomains, excluding the apex), and IPv4/IPv6 addresses are supported, on all
+ports. CIDR ranges are rejected. Unlisted destinations receive HTTP 403 before
+DNS lookup; redirected requests are checked separately. The proxy preserves
+streaming responses and upstream errors. HTTPS uses CONNECT with client-side
+certificate verification; rules control TCP destinations, not HTTP paths, TLS
+SNI, or other services sharing an allowed destination.</p>
+<p>For an unprivileged Apptainer runner, pass <code>--ek singularity_fakeroot=false</code>.
+Restricted phases then use <code>--userns</code>, without sudo, setuid/setgid helpers,
+subordinate UID/GID ranges, or CNI configuration. The host must permit
+unprivileged user/network namespaces. The task image needs Python 3.8+ for the
+stdlib bridge; a cached URSA installation's interpreter is also supported.
+For images without Python, <code>URSA_HARBOR_PROXY_PYTHON_PREFIX</code> can name a
+relocatable host Python installation containing <code>bin/python3</code>. Its prefix is
+mounted read-only at <code>/run/ursa-proxy/python</code> as a bridge fallback. The runtime
+must be compatible with the image's architecture and system libraries; a
+uv-managed Python works with compatible glibc-based images.
+The proxy socket lives in a private directory and is removed on cleanup.</p>
+<p>To route the host-side proxy through SOCKS5, set this on the host:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">URSA_HARBOR_UPSTREAM_PROXY</span><span class="o">=</span>socks5h://127.0.0.1:1080
+</code></pre></div>
+<p>Alternatively, pass <code>--ek singularity_upstream_proxy=socks5h://127.0.0.1:1080</code>.
+The explicit setting overrides the environment variable; an empty value disables
+it. Both <code>socks5://</code> and <code>socks5h://</code> resolve destination names at the SOCKS server.
+An explicit port is required. Optional username/password authentication uses
+<code>socks5h://user:password@host:1080</code>, with URL-encoded ASCII credentials
+(1–255 bytes each).</p>
+<p>With SOCKS configured, both <code>public</code> and <code>allowlist</code> phases use the socket proxy,
+including agent installation. Public phases permit any destination; allowlist
+phases check each destination before connecting. Both run in an isolated network
+namespace, so clients must use the HTTP proxy or a dedicated model forward;
+arbitrary direct TCP/UDP access is unavailable. A <code>no-network</code> phase stays offline
+unless Harbor adds an LLM exception. Public phases without SOCKS retain direct
+network access. Compose sidecars are not supported with SOCKS configured.</p>
+<p>The same SOCKS setting covers all HTTP/HTTPS prebuild stages: task and verifier
+image pulls, Dockerfile builds, agent installation, and URSA's host-side <code>uv</code>
+download and wheel build. For example:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">URSA_HARBOR_BUILDER</span><span class="o">=</span>buildah
+<a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">URSA_HARBOR_UPSTREAM_PROXY</span><span class="o">=</span>socks5h://127.0.0.1:1080
+<a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>-m<span class="w"> </span>ursa.integrations.harbor<span class="w"> </span>prebuild<span class="w"> </span>./tasks<span class="w"> </span>--agent<span class="w"> </span>ursa
+</code></pre></div>
+<p>Builds use a temporary authenticated HTTP proxy bound to host loopback. Buildah
+and Podman <code>RUN</code> steps use host networking to reach it; Podman is forced into
+local mode. Proxy environment variables are passed only to build subprocesses,
+with <code>NO_PROXY=localhost,127.0.0.1,::1</code> so local services stay local, and the
+listener is removed on completion or failure. Before starting a build or runtime
+proxy, URSA waits up to 120 seconds for the SOCKS listener to accept a
+connection. Set <code>URSA_HARBOR_PROXY_WAIT_TIMEOUT</code> to change this deadline in
+seconds; expiration fails startup before exposing an unusable proxy.
+SOCKS authentication and destination connections retain their 10-second timeout.
+These build settings route proxy-aware HTTP/HTTPS clients; they do not enforce
+the runtime sandbox's network isolation or allowlist. Image preparation can
+download dependencies even when the eventual verifier runs offline.</p>
+<p>Proxied Dockerfile builds require Buildah or local Podman. Automatic selection
+excludes Docker when SOCKS is configured, and explicitly selecting Docker fails:
+its daemon performs image pulls and cannot inherit URSA's temporary proxy.</p>
+<p>SOCKS configuration and credentials stay on the host. HTTP requests, HTTPS
+tunnels, and dedicated model forwards all use SOCKS, with no direct fallback on
+failure. Loopback destinations therefore refer to the SOCKS server's host.
+The <code>harbor</code> extra supplies the host-side SOCKS dependencies. Connection setup,
+including SOCKS negotiation, has a 10-second deadline; streaming responses can
+continue beyond it.</p>
+<p>Set <code>[environment].workdir</code> when a Dockerfile has a variable or inherited
+non-root <code>WORKDIR</code>, or when Compose uses an image for its <code>main</code> service; the
+adapter rejects unresolved workdirs before launch.</p>
+<p>To verify the integrated lifecycle with an existing Python-enabled SIF, run:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a>setpriv<span class="w"> </span>--no-new-privs<span class="w"> </span>uv<span class="w"> </span>run<span class="w"> </span>python<span class="w"> </span>tests/integrations/harbor/socket_proxy_smoke.py<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span>--image<span class="w"> </span>/path/to/agent.sif
+</code></pre></div>
+<p>The smoke test checks privilege isolation, JSON and streaming model responses,
+HTTP and certificate-verified HTTPS, local services, denied hosts, phase changes,
+and cleanup with stalled clients.
+It uses local test servers and requires no model credentials.
+With <code>URSA_HARBOR_UPSTREAM_PROXY</code> set to a local SOCKS5 server, it also checks
+public-phase proxying before switching to restricted phases.</p>
+<h2 id="configure-other-agents">Configure other agents<a class="headerlink" href="#configure-other-agents" title="Permanent link">&para;</a></h2>
+<p>For other Harbor agents, <code>ursa.integrations.harbor.config</code> exports <code>AgentConfig</code>, <code>ModelConfig</code>,
+<code>load_agent_config</code>, <code>load_provider_config</code>, and <code>resolve_run</code>. It resolves one invocation;
+callers control scheduling and output locations.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="c1"># agent.yaml</span>
+<a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="nt">harbor_agent</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">codex</span>
+<a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="nt">kwargs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+<a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="nt">setup_timeout_multiplier</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1.2</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="c1"># provider.yaml</span>
+<a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="nt">base_url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https://inference.example/v1</span>
+<a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="nt">api_key</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt">env</span><span class="p">:</span><span class="w"> </span><span class="nv">LAB_API_KEY</span><span class="p p-Indicator">}</span>
+<a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a><span class="nt">model_provider</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openai</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+<a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">subprocess</span>
+<a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="kn">from</span><span class="w"> </span><span class="nn">pathlib</span><span class="w"> </span><span class="kn">import</span> <span class="n">Path</span>
+<a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a>
+<a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a><span class="kn">from</span><span class="w"> </span><span class="nn">ursa.integrations.harbor.config</span><span class="w"> </span><span class="kn">import</span> <span class="p">(</span>
+<a id="__codelineno-18-6" name="__codelineno-18-6" href="#__codelineno-18-6"></a>    <span class="n">ModelConfig</span><span class="p">,</span> <span class="n">load_agent_config</span><span class="p">,</span> <span class="n">load_provider_config</span><span class="p">,</span> <span class="n">resolve_run</span><span class="p">,</span>
+<a id="__codelineno-18-7" name="__codelineno-18-7" href="#__codelineno-18-7"></a><span class="p">)</span>
+<a id="__codelineno-18-8" name="__codelineno-18-8" href="#__codelineno-18-8"></a>
+<a id="__codelineno-18-9" name="__codelineno-18-9" href="#__codelineno-18-9"></a><span class="n">resolved</span> <span class="o">=</span> <span class="n">resolve_run</span><span class="p">(</span>
+<a id="__codelineno-18-10" name="__codelineno-18-10" href="#__codelineno-18-10"></a>    <span class="n">Path</span><span class="p">(</span><span class="s2">&quot;benchmark/tasks/install-pytorch&quot;</span><span class="p">),</span>
+<a id="__codelineno-18-11" name="__codelineno-18-11" href="#__codelineno-18-11"></a>    <span class="n">load_agent_config</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="s2">&quot;agent.yaml&quot;</span><span class="p">)),</span>
+<a id="__codelineno-18-12" name="__codelineno-18-12" href="#__codelineno-18-12"></a>    <span class="n">ModelConfig</span><span class="p">(</span><span class="n">provider</span><span class="o">=</span><span class="s2">&quot;lab&quot;</span><span class="p">,</span> <span class="n">name</span><span class="o">=</span><span class="s2">&quot;model-name&quot;</span><span class="p">),</span>
+<a id="__codelineno-18-13" name="__codelineno-18-13" href="#__codelineno-18-13"></a>    <span class="n">load_provider_config</span><span class="p">(</span><span class="n">Path</span><span class="p">(</span><span class="s2">&quot;provider.yaml&quot;</span><span class="p">),</span> <span class="s2">&quot;lab&quot;</span><span class="p">),</span>
+<a id="__codelineno-18-14" name="__codelineno-18-14" href="#__codelineno-18-14"></a>    <span class="n">reasoning</span><span class="o">=</span><span class="s2">&quot;high&quot;</span><span class="p">,</span>
+<a id="__codelineno-18-15" name="__codelineno-18-15" href="#__codelineno-18-15"></a><span class="p">)</span>
+<a id="__codelineno-18-16" name="__codelineno-18-16" href="#__codelineno-18-16"></a><span class="c1"># These are inspectable without resolving the credential.</span>
+<a id="__codelineno-18-17" name="__codelineno-18-17" href="#__codelineno-18-17"></a><span class="nb">print</span><span class="p">(</span><span class="n">resolved</span><span class="o">.</span><span class="n">agent</span><span class="o">.</span><span class="n">model_dump</span><span class="p">())</span>
+<a id="__codelineno-18-18" name="__codelineno-18-18" href="#__codelineno-18-18"></a><span class="n">subprocess</span><span class="o">.</span><span class="n">run</span><span class="p">(</span>
+<a id="__codelineno-18-19" name="__codelineno-18-19" href="#__codelineno-18-19"></a>    <span class="p">[</span><span class="s2">&quot;harbor&quot;</span><span class="p">,</span> <span class="s2">&quot;run&quot;</span><span class="p">,</span> <span class="o">*</span><span class="n">resolved</span><span class="o">.</span><span class="n">cli_args</span><span class="p">(),</span> <span class="s2">&quot;--jobs-dir&quot;</span><span class="p">,</span> <span class="s2">&quot;jobs&quot;</span><span class="p">],</span>
+<a id="__codelineno-18-20" name="__codelineno-18-20" href="#__codelineno-18-20"></a>    <span class="n">env</span><span class="o">=</span><span class="p">{</span><span class="o">**</span><span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">,</span> <span class="o">**</span><span class="n">resolved</span><span class="o">.</span><span class="n">environment</span><span class="p">()},</span>
+<a id="__codelineno-18-21" name="__codelineno-18-21" href="#__codelineno-18-21"></a>    <span class="n">check</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span>
+<a id="__codelineno-18-22" name="__codelineno-18-22" href="#__codelineno-18-22"></a><span class="p">)</span>
+</code></pre></div>
+<p>Resolution does not launch a process or read the selected credential. The
+environment is materialized separately at launch. The provider uses URSA's
+existing <code>api_key</code> secret/reference schema, including keyring references.
+<code>api_key_env</code> in the agent config chooses the host variable handed to Harbor's
+<code>--api-key-name</code> (default <code>URSA_HARBOR_API_KEY</code>). Harbor owns projection to the
+harness. Provider credential values do not enter CLI arguments or generated
+native configuration. Use secret references for any additional native secrets
+and avoid literal credentials in <code>env</code> or arbitrary agent kwargs.</p>
+<p>Endpoints use <code>--base-url</code>; there is no <code>base_url_env</code> setting. A <code>base_url=</code>
+argument to <code>resolve_run</code> overrides the provider URL, for example for a local
+timing relay. <code>api_format</code> selects Harbor's <code>--api-format</code>. OpenCode can use
+<code>openai_chat_completions</code> with a custom endpoint without an URL environment
+variable or custom provider overlay.</p>
+<p>Optional agent fields:</p>
+<ul>
+<li><code>provider_kwargs</code> maps provider aliases to shallow overrides of <code>kwargs</code>.</li>
+<li><code>native_config</code> accepts an inline mapping or a YAML/JSON/TOML file, relative
+  to the agent file. Harbor receives a mapping and owns native serialization.
+  A harness must declare native-config support.</li>
+<li><code>reasoning_kwarg</code> selects a harness-specific option such as OpenCode's
+  <code>variant</code>. Otherwise Harbor's <code>reasoning_effort</code> capability is required.
+  URSA receives reasoning through <code>llm_model.reasoning_effort</code>.</li>
+<li><code>model_template</code> supports <code>{provider}</code>, <code>{model_provider}</code>, and <code>{model}</code>.
+  The default is <code>{model_provider}/{model}</code> for native harnesses and
+  <code>{provider}/{model}</code> for URSA. Use <code>{model}</code> for a bare model selector.</li>
+<li><code>env</code> contains Harbor environment settings/references.</li>
+</ul>
+<p>The resolver checks Harbor options and capabilities, resolves only the selected
+provider into URSA's native layer, and preserves caller inputs. Model names are
+not restricted to filesystem slugs. Runtime availability and API connectivity
+are still checked by Harbor at execution time.</p>
+<h2 id="artifact-retention">Artifact retention<a class="headerlink" href="#artifact-retention" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="c1"># retention.yaml</span>
+<a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="nt">retention</span><span class="p">:</span>
+<a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="w">  </span><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a><span class="w">  </span><span class="nt">collections</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">trial</span><span class="p p-Indicator">]</span>
+<a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a><span class="w">  </span><span class="nt">default_action</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">archive</span>
+<a id="__codelineno-19-6" name="__codelineno-19-6" href="#__codelineno-19-6"></a><span class="w">  </span><span class="nt">archive</span><span class="p">:</span>
+<a id="__codelineno-19-7" name="__codelineno-19-7" href="#__codelineno-19-7"></a><span class="w">    </span><span class="nt">format</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">tar.xz</span>
+<a id="__codelineno-19-8" name="__codelineno-19-8" href="#__codelineno-19-8"></a><span class="w">    </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">retained-artifacts.tar.xz</span>
+<a id="__codelineno-19-9" name="__codelineno-19-9" href="#__codelineno-19-9"></a><span class="w">    </span><span class="nt">remove_originals</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<a id="__codelineno-19-10" name="__codelineno-19-10" href="#__codelineno-19-10"></a><span class="w">    </span><span class="nt">compression_level</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">6</span>
+<a id="__codelineno-19-11" name="__codelineno-19-11" href="#__codelineno-19-11"></a><span class="w">    </span><span class="nt">threads</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<a id="__codelineno-19-12" name="__codelineno-19-12" href="#__codelineno-19-12"></a><span class="w">    </span><span class="nt">extreme</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a>uv<span class="w"> </span>run<span class="w"> </span>harbor<span class="w"> </span>run<span class="w"> </span>--path<span class="w"> </span>benchmark/tasks/install-pytorch<span class="w"> </span>--agent<span class="w"> </span>oracle<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="w">  </span>--plugin<span class="w"> </span>ursa.integrations.harbor.retention:RetentionPlugin<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a><span class="w">  </span>--plugin-kwarg<span class="w"> </span><span class="nv">policy</span><span class="o">=</span>retention.yaml
+</code></pre></div>
+<p>The plugin runs after job finalization and all trial/verifier consumers finish,
+including failed trials. Cancelled, unfinalized jobs are untouched. It selects
+all files in each trial directory (the parent of <code>artifacts</code>) when
+<code>collections: [trial]</code> is selected. This includes agent logs and checkpoints,
+configuration, lock files, results, artifact manifests, verifier logs and rewards,
+and all multi-step outputs. Job-level files and retention metadata stay outside
+the archive. Select <code>trial</code> on its own.</p>
+<p>The default scope remains <code>collections: [artifacts]</code>; <code>[artifacts, verifier]</code>
+also includes verifier payloads. These narrower scopes protect collection
+manifests, rewards, and verifier test stdout/stderr, and leave other trial files
+untouched.</p>
+<p>Optional rules use gitignore-style globs relative to each selected root: the
+trial directory for <code>[trial]</code>, or each payload directory for the narrower scopes.
+For example, <code>agent/**</code> matches agent logs in trial scope. The first
+match wins; unmatched files default to <code>keep</code>. <code>**/*.dat</code> includes root and nested
+files; negative/comment patterns are rejected. Archives preserve full
+job-relative trial/step paths to avoid collisions.</p>
+<p>Archives are written temporarily, verified against the inventory and content
+hashes, then published without overwriting existing files. Only then are selected
+originals deleted. Cleanup prunes the directories emptied by those removals,
+up to and including the collection root. Reapplying a policy also prunes
+directories left by earlier versions. Allow space for both sources and the archive.</p>
+<p>Retention uses system <code>tar -cJf</code> to create a PAX archive. Set <code>threads: 0</code> for
+automatic thread selection or omit <code>threads</code> for the compressor's default.
+<code>extreme: true</code> spends more compression time at the selected level (0–9).
+If a supported tar is unavailable or selected files share an inode, Python's
+<code>tarfile</code> writer uses one thread and honors the level and extreme preset.
+BSD tar also uses this fallback for extreme mode.</p>
+<p>Apply retention after payload writers have stopped. Only one apply per job can
+run at a time. A second apply exits immediately. POSIX directory fsync protects
+publication and journals.
+With whole-trial retention and <code>remove_originals: true</code>, restore the trial before
+using Harbor commands that need its result, configuration, or logs.</p>
+<p><code>retention.json</code> records the plan, file identities, sizes, hashes, deletions,
+link warnings, duration, and status. Reapplying a completed policy verifies it;
+interrupted compression restarts and interrupted cleanup resumes. Changed inputs,
+including new trials, are rejected; whole-trial cleanup can resume even after
+trial results have been removed. Different policies
+and unrelated archives are rejected. Each job supports one policy/archive.
+Harbor logs plugin errors without failing the job or changing
+scores: require <code>status: complete</code> in <code>retention-status.json</code> to confirm retention.</p>
+<h3 id="preview-resume-and-restore">Preview, resume, and restore<a class="headerlink" href="#preview-resume-and-restore" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a>uv<span class="w"> </span>run<span class="w"> </span>-m<span class="w"> </span>ursa.integrations.harbor<span class="w"> </span>artifacts<span class="w"> </span>plan<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="w">  </span>--run-dir<span class="w"> </span>jobs/example<span class="w"> </span>--policy<span class="w"> </span>retention.yaml
+<a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>uv<span class="w"> </span>run<span class="w"> </span>-m<span class="w"> </span>ursa.integrations.harbor<span class="w"> </span>artifacts<span class="w"> </span>apply<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a><span class="w">  </span>--run-dir<span class="w"> </span>jobs/example<span class="w"> </span>--policy<span class="w"> </span>retention.yaml
+<a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a>uv<span class="w"> </span>run<span class="w"> </span>-m<span class="w"> </span>ursa.integrations.harbor<span class="w"> </span>artifacts<span class="w"> </span>restore<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a><span class="w">  </span>--manifest<span class="w"> </span>jobs/example/retention.json<span class="w"> </span>--destination<span class="w"> </span>restored-example
+</code></pre></div>
+<p>Preview inventories files and hashes archive-selected content without writing.
+Apply requires finished job/trial results, resumes interrupted cleanup, and updates
+<code>retention-status.json</code>. Historical jobs are only processed when explicitly selected.</p>
+<p>Restore verifies the archive and extracts into a fresh directory, rejecting path
+traversal and escaping symlinks. Links are archived without following targets;
+warnings identify missing targets. Deleted files are unrecoverable, and kept
+loose files must be retrieved from the original job.</p>
+<p>For other adapters, <code>ursa.artifacts.retention</code> exposes
+<code>plan_retention(root, policy, roots=..., protected=...)</code>, <code>apply_retention(plan)</code>,
+<code>retain_artifacts(...)</code>, and <code>restore_artifacts(manifest, destination)</code>.</p>
+<p>Remove <code>jobs/</code> when results are no longer needed. Remove SIF cache entries
+only when no Harbor jobs use them.</p>
+
+
+
+
+
+
+
+  
+  
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      <script id="__config" type="application/json">{"base": "../..", "features": ["navigation.instant", "content.code.copy"], "search": "../../assets/javascripts/workers/search.973d3a69.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"alias": true, "default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.f55a23d4.min.js"></script>
+      
+        <script src="../../javascripts/example-filter.js"></script>
+      
+    
+  </body>
+</html>
