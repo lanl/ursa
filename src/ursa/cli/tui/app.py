@@ -35,7 +35,7 @@ from textual.widget import Widget
 from textual.widgets import Static, TextArea
 
 from ursa.cli.callbacks import AgentLogEventHandler
-from ursa.cli.config import config_file_value
+from ursa.cli.config import UrsaConfig, config_file_value
 from ursa.cli.tui.agent_info import load_agent_details
 from ursa.cli.tui.event_cards import (
     AgentToolCard,
@@ -241,7 +241,7 @@ class UrsaTextualApp(App[None]):
         Binding(
             "ctrl+c",
             "cancel_agent",
-            "Cancel the active agent",
+            "Stop the displayed agent",
             show=False,
         ),
         Binding(
@@ -304,15 +304,13 @@ class UrsaTextualApp(App[None]):
         self._hotlist_origin: tuple[str, tuple[int, int]] | None = None
         self._ui_thread_id: int | None = None
         self._turn_navigation_marker: Widget | None = None
-        self._active_agent_name: str | None = None
         self._quit_after_turn = False
         self._active_agent_runs = 0
         self._active_agent_path: str | None = None
         self._view_agent_path: str | None = None
+        # Paths are reusable addresses. The thread owns both the most recent
+        # turn and the cumulative activity across all turns of one agent.
         self._agent_turns: dict[str, Turn] = {}
-        # A new progress Turn is mounted for each delegated run. Keep usage
-        # separately so the status hierarchy represents the agent's whole
-        # lifetime rather than only its most recent Turn.
         self._agent_token_usage: dict[str, TokenUsage] = {}
         self._agent_last_activity: dict[str, str] = {}
         database = (
@@ -323,12 +321,9 @@ class UrsaTextualApp(App[None]):
             if runtime.agent_name
             else Path(runtime.workspace) / "graph_store.sqlite"
         )
-        self.message_store = MessageStore(
-            database, getattr(runtime.config, "thread_id", None) or "ursa"
-        )
+        self.message_store = MessageStore(database, runtime.thread_id)
         self._agent_colors: dict[str, str] = {}
         self._agent_turn_lock = asyncio.Lock()
-        self._message_mode = False
         self._conversation_anchor_started = False
         self._conversation_anchor_transition = False
         self._conversation_anchor_generation = 0
@@ -455,12 +450,27 @@ class UrsaTextualApp(App[None]):
         """Return the newline chord most likely to work in this terminal."""
         return "shift+enter" if self.kitty_keyboard_expected else "ctrl+j"
 
+    @property
+    def _selected_config(self) -> UrsaConfig:
+        if self._active_agent_path is None:
+            return self.runtime.config
+        return self.runtime.agent_config(self._active_agent_path)
+
+    def _set_active_agent(self, path: str | None) -> None:
+        self._active_agent_path = path
+        self._refresh_model_banner()
+
+    def _refresh_model_banner(self) -> None:
+        for banner in self.query(WelcomeBanner):
+            banner.refresh_config(self._selected_config)
+
     def _update_status(self, state: str) -> None:
+        config = self._selected_config
         items = [
-            self.runtime.config.llm_model.pretty_repr(short=True),
+            config.llm_model.pretty_repr(short=True),
             f"{self.total_tokens:,} tokens",
         ]
-        if agent_name := self.runtime.config.agent_name:
+        if agent_name := config.agent_name:
             items.append(f"agent {agent_name}")
         if self._active_agent_path:
             items.append(self._active_agent_path)
@@ -486,94 +496,125 @@ class UrsaTextualApp(App[None]):
         data: Mapping[str, Any],
     ) -> None:
         """Add an event without disturbing a user who has scrolled up."""
-        await turn.event(data)
+        self._record_turn_activity(turn, self._event_activity(data))
+        await turn.event(dict(data))
         self.call_after_refresh(self._anchor_conversation_if_overflowing)
+
+    async def add_agent_event(
+        self,
+        turn: Turn,
+        data: Mapping[str, Any],
+        *,
+        stream_turn: Turn | None = None,
+    ) -> None:
+        if stream_turn is not None:
+            if stream := self._turn_streams.get(id(stream_turn)):
+                await stream.event(dict(data))
+        await self.add_turn_event(turn, data)
 
     async def _turn_for_agent(
         self,
         agent_path: str | None,
         fallback: Turn | None = None,
+        *,
+        thread_id: str | None = None,
     ) -> Turn:
-        """Return the live progress turn for one hierarchy member."""
+        """Resolve events without an explicit delivery ID and view changes."""
         if not agent_path:
             if fallback is None:
                 raise RuntimeError("An agent path or fallback turn is required")
             return fallback
+        thread_id = thread_id or self.runtime.active_agent_thread_id(agent_path)
         async with self._agent_turn_lock:
-            if fallback is not None and fallback.agent_path in {
-                None,
-                agent_path,
-            }:
-                self._associate_turn_with_agent(fallback, agent_path)
-                if self._active_agent_path is None:
-                    self._active_agent_path = agent_path
-                self._apply_agent_turn_visibility()
-                return fallback
-            if existing := self._agent_turns.get(agent_path):
+            key = thread_id or agent_path
+            existing = self._agent_turns.get(key)
+            if (
+                existing
+                and existing.progress_only
+                and not existing.activity_finished
+            ):
                 return existing
-            return await self._mount_agent_activity(agent_path)
-
-    async def add_agent_event(
-        self,
-        fallback: Turn,
-        agent_path: str | None,
-        data: Mapping[str, Any],
-    ) -> None:
-        turn = await self._turn_for_agent(agent_path, fallback)
-        self._record_turn_activity(
-            turn,
-            agent_path or turn.agent_path,
-            self._event_activity(data),
-        )
-        if stream := self._turn_streams.get(id(fallback)):
-            await stream.event(dict(data))
-        await self.add_turn_event(turn, data)
+            if (
+                fallback is not None
+                and fallback.agent_path in {None, agent_path}
+                and fallback.thread_id in {None, thread_id}
+            ):
+                fallback.agent_path = agent_path
+                fallback.thread_id = thread_id
+                if existing is None:
+                    self._associate_turn_with_agent(fallback, agent_path)
+                if self._active_agent_path is None and agent_path == "root":
+                    self._set_active_agent(agent_path)
+                    self._apply_agent_turn_visibility()
+                return fallback
+            if existing:
+                return existing
+            return await self._mount_agent_activity(agent_path, thread_id)
 
     async def update_agent_activity(
         self,
-        fallback: Turn,
-        agent_path: str | None,
+        turn: Turn,
         message: str,
+        *,
+        stream_turn: Turn | None = None,
     ) -> None:
-        turn = await self._turn_for_agent(agent_path, fallback)
-        self._record_turn_activity(turn, agent_path or turn.agent_path, message)
+        self._record_turn_activity(turn, message)
         turn.update_activity(message)
-        if stream := self._turn_streams.get(id(fallback)):
-            stream.update_activity(message)
+        if stream_turn is not None:
+            if stream := self._turn_streams.get(id(stream_turn)):
+                stream.update_activity(message)
 
     async def add_agent_tokens(
         self,
-        fallback: Turn,
-        agent_path: str | None,
+        turn: Turn,
         usage: TokenUsage,
+        *,
+        stream_turn: Turn | None = None,
     ) -> None:
-        turn = await self._turn_for_agent(agent_path, fallback)
         turn.add_tokens(usage)
-        if stream := self._turn_streams.get(id(fallback)):
-            stream.add_tokens(usage.total_tokens)
-        if path := agent_path or turn.agent_path:
-            self._associate_turn_with_agent(turn, path)
+        if thread_id := turn.thread_id:
+            self._agent_token_usage[thread_id] = (
+                self._agent_token_usage.get(thread_id, TokenUsage()) + usage
+            )
+        elif turn.agent_path:
+            self._agent_token_usage[turn.agent_path] = (
+                self._agent_token_usage.get(turn.agent_path, TokenUsage())
+                + usage
+            )
+        if stream_turn is not None:
+            if stream := self._turn_streams.get(id(stream_turn)):
+                stream.add_tokens(usage.total_tokens)
         self.add_tokens(usage)
 
     def _associate_turn_with_agent(self, turn: Turn, agent_path: str) -> None:
-        """Bind a turn to a path and transfer any previously unowned usage."""
+        """Bind a turn to the current thread and transfer earlier usage."""
         turn.agent_path = agent_path
-        self._agent_turns[agent_path] = turn
+        key = turn.thread_id or agent_path
+        self._agent_turns[key] = turn
         usage = turn.take_unattributed_token_usage()
         if usage != TokenUsage():
-            self._agent_token_usage[agent_path] = (
-                self._agent_token_usage.get(agent_path, TokenUsage()) + usage
+            usage_key = turn.thread_id or agent_path
+            self._agent_token_usage[usage_key] = (
+                self._agent_token_usage.get(usage_key, TokenUsage()) + usage
             )
-        self._record_agent_activity(agent_path, turn.last_activity)
+            self._record_agent_activity(usage_key, turn.last_activity)
+
+    def _record_agent_activity(
+        self, agent_id: str | None, activity: str | None
+    ) -> None:
+        if agent_id and activity and activity.strip():
+            self._agent_last_activity[agent_id] = activity.strip()
 
     async def start_agent_activity(
         self,
         agent_path: str,
         *,
         message_id: str | None = None,
+        thread_id: str | None = None,
     ) -> Turn:
+        thread_id = thread_id or self.runtime.active_agent_thread_id(agent_path)
         async with self._agent_turn_lock:
-            existing = self._agent_turns.get(agent_path)
+            existing = self._agent_turns.get(thread_id or agent_path)
             if (
                 existing is not None
                 and existing.progress_only
@@ -583,20 +624,26 @@ class UrsaTextualApp(App[None]):
                 existing.delegated_message_id = message_id
                 existing.update_activity("Working…")
                 return existing
-            return await self._mount_agent_activity(agent_path, message_id)
+            return await self._mount_agent_activity(
+                agent_path, thread_id, message_id
+            )
 
     async def _mount_agent_activity(
-        self, agent_path: str, message_id: str | None = None
+        self,
+        agent_path: str,
+        thread_id: str | None,
+        message_id: str | None = None,
     ) -> Turn:
         """Mount a new progress turn while the caller holds the turn lock."""
         turn = Turn(
             "",
             self.runtime.workspace,
             agent_path=agent_path,
+            thread_id=thread_id,
             progress_only=True,
         )
         turn.delegated_message_id = message_id
-        self._agent_turns[agent_path] = turn
+        self._agent_turns[thread_id or agent_path] = turn
         conversation = self.query_one("#conversation", VerticalScroll)
         await conversation.mount(turn)
         self._live_turns.add(id(turn))
@@ -605,36 +652,19 @@ class UrsaTextualApp(App[None]):
         return turn
 
     async def finish_agent_activity(
-        self,
-        fallback: Turn,
-        agent_path: str,
-        *,
-        succeeded: bool,
-        turn: Turn | None = None,
+        self, turn: Turn, *, succeeded: bool
     ) -> None:
-        if turn is None:
-            turn = await self._turn_for_agent(agent_path, fallback)
         if not succeeded:
-            self._record_agent_activity(agent_path, "Failed")
+            self._record_turn_activity(turn, "Failed")
         turn.finish_activity(succeeded=succeeded)
 
-    def _record_agent_activity(
-        self, agent_path: str | None, activity: str | None
-    ) -> None:
-        """Retain the compact latest action displayed in `/status`."""
-        if agent_path and activity and activity.strip():
-            self._agent_last_activity[agent_path] = activity.strip()
-
-    def _record_turn_activity(
-        self,
-        turn: Turn,
-        agent_path: str | None,
-        activity: str | None,
-    ) -> None:
-        """Retain activity on the turn until its hierarchy path is known."""
-        if activity and activity.strip():
-            turn.last_activity = activity.strip()
-            self._record_agent_activity(agent_path, turn.last_activity)
+    def _record_turn_activity(self, turn: Turn, activity: str | None) -> None:
+        """Retain the latest action for this agent's lifetime."""
+        if not activity or not activity.strip():
+            return
+        turn.last_activity = activity.strip()
+        agent_id = turn.thread_id or turn.agent_path
+        self._record_agent_activity(agent_id, turn.last_activity)
 
     @staticmethod
     def _event_activity(data: Mapping[str, Any]) -> str | None:
@@ -668,19 +698,26 @@ class UrsaTextualApp(App[None]):
             return stage.replace("_", " ").capitalize()
         return None
 
+    @property
+    def _displayed_thread_id(self) -> str | None:
+        if self._active_agent_path:
+            return self.runtime.active_agent_thread_id(self._active_agent_path)
+        # The new root is visible before its hierarchy is published.
+        return self.current_turn.thread_id if self.current_turn else None
+
     def _apply_agent_turn_visibility(self) -> None:
         selected = self._view_agent_path or self._active_agent_path
         if selected is None and self._active_agent_runs:
-            # A newly launched hierarchy is rooted at ``root`` even before
-            # the runtime has published its active path. Keep detailed child
-            # progress hidden behind the root's agent-tool cards until the
-            # user explicitly selects that child with `/subagents`.
             selected = "root"
         if selected is None:
             return
+        thread_id = self._displayed_thread_id
         for turn in self.query(Turn):
             if turn.agent_path is not None:
-                turn.set_class(turn.agent_path != selected, "hidden")
+                visible = turn.agent_path == selected and (
+                    not thread_id or turn.thread_id in {None, thread_id}
+                )
+                turn.set_class(not visible, "hidden")
 
     def _anchor_conversation_if_overflowing(self) -> None:
         """Smoothly reach the bottom, then follow subsequent content."""
@@ -734,19 +771,23 @@ class UrsaTextualApp(App[None]):
     async def submit_prompt(self, event: PromptArea.Submitted) -> None:
         prompt_widget = self.query_one(PromptArea)
         prompt_widget.load_text("")
-        if self._message_mode:
-            if self._active_agent_path is None:
-                self._active_agent_path = self.runtime.active_agent_path
-            await self._start_agent_message(event.text)
-            return
-        if self._active_agent_path and not event.text.startswith("#"):
-            await self._start_agent_message(event.text)
-            return
-        await self._start_agent_turn(event.text)
+        queued = None
+        if self._active_agent_runs or (
+            self._active_agent_path and not event.text.startswith("#")
+        ):
+            turn, queued = await self._queue_message(event.text)
+        else:
+            self._set_active_agent(None)
+            self._view_agent_path = "root"
+            turn = await self._mount_turn(event.text)
+        self._active_agent_runs += 1
+        prompt_widget.placeholder = "Message active agent… Enter queues"
+        prompt_widget.focus()
+        self.run_worker(self._run_agent(turn, queued), group="agent")
 
     async def _mount_turn(self, prompt: str) -> Turn:
         await self._archive_live_turns()
-        turn = Turn(prompt, self.runtime.workspace)
+        turn = Turn(prompt, self.runtime.workspace, agent_path="root")
         stream = await self._start_card_stream(prompt)
         if stream is not None:
             self._turn_streams[id(turn)] = stream
@@ -788,10 +829,10 @@ class UrsaTextualApp(App[None]):
         self._live_turns.add(id(turn))
         self.call_after_refresh(self._anchor_conversation_if_overflowing)
         turn.set_card_details_expanded(self.card_details_expanded)
-        if turn.agent_path is not None:
-            self._associate_turn_with_agent(turn, turn.agent_path)
-        self._apply_agent_turn_visibility()
+        if turn.thread_id:
+            self._agent_turns[turn.thread_id] = turn
         self.current_turn = turn
+        self._apply_agent_turn_visibility()
         self._turn_navigation_marker = turn.query_one(".events")
         self._update_status("working")
 
@@ -825,46 +866,18 @@ class UrsaTextualApp(App[None]):
                 container.add_class("hidden")
             await self._mount_existing_turn(turn)
 
-    async def _start_agent_turn(self, prompt: str) -> None:
-        turn = await self._mount_turn(prompt)
-        prompt_widget = self.query_one(PromptArea)
-        self._active_agent_path = None
-        self._view_agent_path = "root"
-        self._apply_agent_turn_visibility()
-        self._message_mode = True
-        prompt_widget.placeholder = "Message active agent… Enter queues"
-        prompt_widget.focus()
-        self._active_agent_runs += 1
-        self.run_worker(
-            self._run_agent(turn, prompt), exclusive=False, group="agent"
-        )
-
-    async def _start_agent_message(self, prompt: str) -> None:
-        turn, queued = await self._queue_message(prompt)
-        self._active_agent_runs += 1
-        self._message_mode = True
-        self.query_one(PromptArea).focus()
-        self.run_worker(
-            self._run_agent(turn, prompt, queued=queued),
-            exclusive=False,
-            group="agent",
-        )
-
     async def _run_agent(
-        self,
-        turn: Turn,
-        prompt: str,
-        *,
-        queued: QueuedMessage | None = None,
+        self, turn: Turn, queued: QueuedMessage | None
     ) -> None:
-        if queued is None:
-            name, prompt = self._route_prompt(prompt)
-            self._active_agent_name = name
         handler = TextualEventHandler(self, turn)
         succeeded = True
 
         try:
             if queued is None:
+                name, prompt = self._route_prompt(turn.prompt)
+                turn.thread_id = self.runtime.agents[name].runtime_id
+                self._agent_turns[turn.thread_id] = turn
+                self._apply_agent_turn_visibility()
                 response = await self.runtime.run_agent(
                     name, prompt, callbacks=[handler]
                 )
@@ -873,18 +886,24 @@ class UrsaTextualApp(App[None]):
                 async def on_start(_message: Any = None) -> None:
                     await self._promote_queued_message(turn, queued)
 
-                if not self._active_agent_path:
-                    self._active_agent_path = (
-                        await self.runtime.wait_for_active_agent()
-                    )
-                turn.agent_path = self._active_agent_path
-                queued.set_target(self._active_agent_path)
+                path = (
+                    turn.agent_path
+                    or await self.runtime.wait_for_active_agent()
+                )
+                turn.agent_path = path
+                turn.thread_id = self.runtime.active_agent_thread_id(path)
+                queued.set_target(path)
                 response = await self.runtime.run_active_agent(
-                    self._active_agent_path,
-                    prompt,
+                    path,
+                    turn.prompt,
                     callbacks=[handler],
                     on_start=on_start,
                 )
+        except asyncio.CancelledError:
+            await self._finish_agent_run(
+                turn, "Agent cancelled.", succeeded=False, queued=queued
+            )
+            raise
         except Exception as exc:
             succeeded = False
             if stream := self._turn_streams.get(id(turn)):
@@ -896,12 +915,8 @@ class UrsaTextualApp(App[None]):
                     exc, "".join(traceback.format_exception(exc))
                 )
             response = f"**Agent failed:** `{type(exc).__name__}: {exc}`"
-        finally:
-            if queued is None and self._active_agent_name == name:
-                self._active_agent_name = None
-        if queued is None and (active_path := self.runtime.active_agent_path):
-            self._active_agent_path = active_path
-            self._associate_turn_with_agent(turn, active_path)
+        if queued is None and self._active_agent_path is None:
+            self._set_active_agent(self.runtime.active_agent_path)
         await self._finish_agent_run(
             turn,
             response,
@@ -928,9 +943,7 @@ class UrsaTextualApp(App[None]):
                 queued.mark_failed(response or "Message was delivered.")
             self._settle_prompt_after_run()
             return
-        if not succeeded and turn.agent_path:
-            self._record_agent_activity(turn.agent_path, "Failed")
-        turn.finish_activity(succeeded=succeeded)
+        await self.finish_agent_activity(turn, succeeded=succeeded)
         if response is not None:
             # A wait tool can consume follow-ups during the original run.
             # Keep its reply after those accepted inputs in the conversation.
@@ -940,6 +953,7 @@ class UrsaTextualApp(App[None]):
                     for candidate in self.query(Turn):
                         if (
                             candidate.agent_path == turn.agent_path
+                            and candidate.thread_id == turn.thread_id
                             and not candidate.progress_only
                         ):
                             response_turn = candidate
@@ -957,7 +971,6 @@ class UrsaTextualApp(App[None]):
         prompt_widget.disabled = False
         prompt_widget.focus()
         if not self._active_agent_runs:
-            self._message_mode = False
             prompt_widget.placeholder = "Ask URSA…"
         self._update_status("working" if self._active_agent_runs else "ready")
         if self._quit_after_turn and not self._active_agent_runs:
@@ -967,29 +980,21 @@ class UrsaTextualApp(App[None]):
         return _route_prompt(self.runtime, prompt)
 
     def action_cancel_agent(self) -> None:
-        """Terminate the active managed process at its last state boundary."""
-        name = self._active_agent_name
-        kill_agent = getattr(self.runtime, "kill_agent", None)
-        if not self._active_agent_runs or name is None:
+        """Capture the displayed agent before the worker or selection changes."""
+        thread_id = self._displayed_thread_id
+        if thread_id is None:
             return
-        if not callable(kill_agent):
-            self.notify(
-                "Active-turn cancellation is not supported by this runtime. "
-                "Press Ctrl+D to quit URSA.",
-                title="Turn is still running",
-                severity="warning",
-            )
-            return
+        path = self._active_agent_path or "root"
 
         async def cancel() -> None:
-            await kill_agent(name)
+            await self.runtime.kill_agent_thread(thread_id)
             self.notify(
-                f"Stopped {name} at its last committed state.",
+                f"Stopped {path} at its last committed state.",
                 title="Agent stopped",
                 severity="warning",
             )
 
-        self.run_worker(cancel(), group="agent-control", exclusive=True)
+        self.run_worker(cancel(), group="agent-control")
 
     def action_hard_quit(self) -> None:
         """Abruptly terminate URSA without waiting for active work."""
@@ -1207,10 +1212,9 @@ class UrsaTextualApp(App[None]):
             screen = HotlistScreen("Subagents", choices)
             callback = self._select_subagent
         elif command == "models":
+            config = self._selected_config
             screen = ModelScreen(
-                self.runtime.config.inference_providers,
-                self.runtime.config.llm_model,
-                self.runtime.config.emb_model,
+                config.inference_providers, config.llm_model, config.emb_model
             )
             callback = self._select_model
         elif command == "theme":
@@ -1289,7 +1293,7 @@ class UrsaTextualApp(App[None]):
         self.query_one(PromptArea).focus()
 
     def _select_subagent_path(self, path: str) -> None:
-        self._active_agent_path = path
+        self._set_active_agent(path)
         self._view_agent_path = path
         self._apply_agent_turn_visibility()
         self.run_worker(
@@ -1298,9 +1302,7 @@ class UrsaTextualApp(App[None]):
             group="agent-view",
         )
         self._update_status(
-            "message active agent"
-            if self._message_mode
-            else ("working" if self._active_agent_runs else "ready")
+            "message active agent" if self._active_agent_runs else "ready"
         )
 
     async def record_hierarchy_message(
@@ -1332,7 +1334,9 @@ class UrsaTextualApp(App[None]):
 
     def _resolved_config_yaml(self) -> str:
         """Serialize the active, already-resolved runtime configuration."""
-        values = config_file_value(self.runtime.config, include_defaults=True)
+        values = config_file_value(
+            self._selected_config, include_defaults=True
+        )
         model = getattr(self.runtime, "initialized_model", None)
         if not hasattr(self.runtime, "initialized_model"):
             model = getattr(self.runtime, "model", None)
@@ -1370,16 +1374,20 @@ class UrsaTextualApp(App[None]):
             self.query_one(PromptArea).focus()
             return
 
+        path = self._active_agent_path or "root"
+        previous = self._selected_config
+        previous_chat = previous.llm_model
+        previous_embedding = previous.emb_model
+
         async def apply() -> None:
             prompt = self.query_one(PromptArea)
-            previous_chat = self.runtime.config.llm_model
-            previous_embedding = self.runtime.config.emb_model
             prompt.disabled = True
             self._update_status("switching model")
             try:
                 await self.runtime.reconfigure_models(
                     selection.chat,
                     selection.embedding,
+                    path=path,
                 )
             except Exception as exc:  # noqa: BLE001
                 self.notify(
@@ -1390,17 +1398,19 @@ class UrsaTextualApp(App[None]):
                     markup=False,
                 )
             else:
-                for banner in self.query(WelcomeBanner):
-                    banner.refresh_config()
+                if (self._active_agent_path or "root") != path:
+                    return
+                self._refresh_model_banner()
+                config = self._selected_config
                 conversation = self.query_one("#conversation", VerticalScroll)
-                if previous_chat != self.runtime.config.llm_model:
+                if previous_chat != config.llm_model:
                     await conversation.mount(
                         ToolMessage(
-                            f"Changed the chat model to {self.runtime.config.llm_model.pretty_repr()}"
+                            f"Changed the chat model to {config.llm_model.pretty_repr()}"
                         )
                     )
-                if previous_embedding != self.runtime.config.emb_model:
-                    embedding = self.runtime.config.emb_model
+                if previous_embedding != config.emb_model:
+                    embedding = config.emb_model
                     description = (
                         embedding.pretty_repr() if embedding else "none"
                     )
@@ -1422,12 +1432,13 @@ class UrsaTextualApp(App[None]):
     def _status_markdown(self) -> str:
         from ursa.tools.terminal import term_manager
 
-        emb_model_cfg = self.runtime.config.emb_model
+        config = self._selected_config
+        emb_model_cfg = config.emb_model
         model = getattr(self.runtime, "initialized_model", None)
         if not hasattr(self.runtime, "initialized_model"):
             model = getattr(self.runtime, "model", None)
         window = model_context_window(model) if model is not None else None
-        fallback = self.runtime.config.tokens_before_summarize
+        fallback = config.tokens_before_summarize
         threshold = (
             summarization_threshold(model, fallback)
             if model is not None
@@ -1445,8 +1456,8 @@ class UrsaTextualApp(App[None]):
             ("Terminal backend", term_manager.backend_status()),
             ("Workspace", str(Path(self.runtime.workspace).resolve())),
             ("Group", str(getattr(self.runtime, "group", None) or "default")),
-            ("LLM model", self.runtime.config.llm_model.model),
-            ("LLM Endpoint", self.runtime.config.llm_model.endpoint_repr()),
+            ("LLM model", config.llm_model.model),
+            ("LLM Endpoint", config.llm_model.endpoint_repr()),
             (
                 "Context window",
                 f"{window:,} tokens" if window is not None else "Unknown",
@@ -1513,15 +1524,7 @@ class UrsaTextualApp(App[None]):
         statuses = self.runtime.hierarchy_status()
         rows = []
         for status in statuses:
-            turn = self._agent_turns.get(status.path)
-            usage = self._agent_token_usage.get(status.path)
-            if usage is None and turn is not None:
-                usage = getattr(
-                    turn,
-                    "token_usage_breakdown",
-                    TokenUsage(total_tokens=turn.token_usage),
-                )
-            usage = usage or TokenUsage()
+            usage = self._agent_token_usage.get(status.thread_id, TokenUsage())
             rows.append(
                 HierarchyTreeRow(
                     path=status.path,
@@ -1533,7 +1536,7 @@ class UrsaTextualApp(App[None]):
                     cached_tokens=usage.cached_tokens,
                     pending_messages=status.pending_messages,
                     last_action=self._agent_last_activity.get(
-                        status.path, "No activity yet"
+                        status.thread_id, "No activity yet"
                     ),
                     active=status.path == self._active_agent_path,
                 )

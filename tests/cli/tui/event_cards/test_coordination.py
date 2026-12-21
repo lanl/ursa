@@ -65,7 +65,7 @@ async def test_parallel_coordination_calls_share_one_card_across_entire_turn(
         assert group.total == 4
         assert not turn.query(AgentToolCard)
         assert all(
-            "message" not in pending for pending in handler.tools.values()
+            "message" not in pending for _, pending in handler.tools.values()
         )
         assert not turn._tool_calls_by_id
         assert "4 active" in static_text(group, ".coordination-summary")

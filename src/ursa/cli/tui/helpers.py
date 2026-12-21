@@ -161,16 +161,6 @@ class TokenUsage:
             total_tokens=self.total_tokens + other.total_tokens,
         )
 
-    def __sub__(self, other: TokenUsage) -> TokenUsage:
-        if not isinstance(other, TokenUsage):
-            return NotImplemented
-        return TokenUsage(
-            input_tokens=self.input_tokens - other.input_tokens,
-            output_tokens=self.output_tokens - other.output_tokens,
-            cached_tokens=self.cached_tokens - other.cached_tokens,
-            total_tokens=self.total_tokens - other.total_tokens,
-        )
-
 
 def _token_usage_breakdown(value: Any) -> TokenUsage:
     """Extract token counts from common LangChain/provider response shapes."""

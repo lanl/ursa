@@ -49,6 +49,7 @@ class Turn(Static):
         workspace: Path | None = None,
         *,
         agent_path: str | None = None,
+        thread_id: str | None = None,
         progress_only: bool = False,
     ) -> None:
         super().__init__(classes="turn")
@@ -60,6 +61,7 @@ class Turn(Static):
         self.turn_id: int | None = None
         self.activity = "Thinking…"
         self.agent_path = agent_path
+        self.thread_id = thread_id
         self.progress_only = progress_only
         self.activity_finished = False
         self.delegated_message_id: str | None = None
@@ -67,8 +69,6 @@ class Turn(Static):
         self.started_at = monotonic()
         self.token_usage = 0
         self.token_usage_breakdown = TokenUsage()
-        self._attributed_token_usage = TokenUsage()
-        self.last_activity = ""
         self._command_count = 0
         self._pending_term_launches: dict[str, str] = {}
         self._commands: list[RunCommandCard] = []
@@ -524,12 +524,6 @@ class Turn(Static):
     def add_tokens(self, usage: TokenUsage) -> None:
         self.token_usage_breakdown += usage
         self.token_usage = self.token_usage_breakdown.total_tokens
-
-    def take_unattributed_token_usage(self) -> TokenUsage:
-        """Return usage not yet assigned to this turn's hierarchy path."""
-        usage = self.token_usage_breakdown - self._attributed_token_usage
-        self._attributed_token_usage = self.token_usage_breakdown
-        return usage
 
     def finish_activity(self, *, succeeded: bool = True) -> None:
         self.activity_finished = True

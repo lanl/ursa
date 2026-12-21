@@ -43,6 +43,10 @@ class _Manager:
         assert method == "describe_mcp_tools"
         return self.mcp_result
 
+    async def reconfigure_agent(self, agent_id, config) -> None:
+        self.calls.append((agent_id, "reconfigure"))
+        assert "mcp_tool_specs" not in config
+
     async def unregister(self, agent_id, **_kwargs) -> None:
         self.specs.pop(agent_id, None)
 
@@ -83,10 +87,10 @@ async def test_child_reuses_root_mcp_tool_specs(mcp_runtime):
         }
     ]
 
-    child_path = await runtime._spawn_runtime_subagent(
+    child_id, child_path = await runtime._spawn_runtime_subagent(
         root.runtime_id, "worker"
     )
-    child_id = runtime._hierarchies[root.runtime_id][child_path]
+    assert runtime._hierarchies[root.runtime_id][child_path] == child_id
     child_spec = manager.specs[child_id]
     assert child_spec.config["mcp_tool_specs"] == runtime._mcp_tool_specs
 
@@ -102,16 +106,16 @@ async def test_incomplete_mcp_description_does_not_suppress_discovery(
     assert "mcp_tool_specs" not in manager.specs[child_id].config
 
 
-async def test_reconfigure_invalidates_mcp_tool_cache(mcp_runtime):
+async def test_reconfigure_reuses_mcp_tool_cache(mcp_runtime):
     runtime, manager = mcp_runtime()
     root = await runtime.get_agent("chat")
     assert runtime._mcp_tool_specs is not None
     await runtime.reconfigure_models(
         runtime.config.llm_model, runtime.config.emb_model
     )
-    assert runtime._mcp_tool_specs is None
-    assert runtime._mcp_tool_specs_fingerprint is None
-    assert root.runtime_id not in manager.specs
+    assert runtime._cached_mcp_tool_specs()
+    assert manager.calls[-1] == (root.runtime_id, "reconfigure")
+    assert root.runtime_id in manager.specs
 
 
 async def test_changed_server_with_same_name_bypasses_cached_specs(mcp_runtime):

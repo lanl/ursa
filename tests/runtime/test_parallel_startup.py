@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -26,7 +27,7 @@ async def test_starts_overlap_without_blocking_messages_or_exceeding_limits(
     delivered = []
 
     async def start(agent_id):
-        name = agent_id.rsplit("/", 1)[-1]
+        name = runtime._runtime_paths[agent_id].rsplit("/", 1)[-1]
         starting.add(name)
         if len(starting) == 2:
             both_started.set()
@@ -67,7 +68,9 @@ async def test_starts_overlap_without_blocking_messages_or_exceeding_limits(
         assert result["response"] == "Message queued for root/first."
         assert not spawns[1].done()
         await asyncio.gather(*runtime._background_agent_tasks)
-        assert delivered == [(f"{root}:sub:root/first", "first")]
+        assert delivered == [
+            (runtime._hierarchies[root]["root/first"], "first")
+        ]
 
         release["second"].set()
         await asyncio.wait_for(spawns[1], 1)
@@ -75,6 +78,53 @@ async def test_starts_overlap_without_blocking_messages_or_exceeding_limits(
         for event in release.values():
             event.set()
         await asyncio.gather(*spawns, return_exceptions=True)
+
+
+async def test_broadcast_during_startup_follows_initial_assignment(
+    runtime, monkeypatch
+):
+    root = runtime.agents["chat"].runtime_id
+    starting = asyncio.Event()
+    ready = asyncio.Event()
+    other_received = asyncio.Event()
+    delivered = []
+
+    async def start(agent_id):
+        if runtime._runtime_paths[agent_id] == "root/new":
+            starting.set()
+            await ready.wait()
+
+    async def invoke(agent_id, message, *, config, **_kwargs):
+        path = runtime._runtime_paths[agent_id]
+        delivered.append((path, message, config["ursa_additional_messages"]))
+        if path == "root/other":
+            other_received.set()
+        return "ok"
+
+    monkeypatch.setattr(runtime._manager, "start_agent", start)
+    monkeypatch.setattr(runtime._manager, "invoke", invoke)
+    await runtime._spawn_runtime_subagent(root, "other")
+    spawn = asyncio.create_task(
+        runtime_request(
+            runtime, root, "spawn", name="new", message="assignment"
+        )
+    )
+    try:
+        await asyncio.wait_for(starting.wait(), 1)
+        await runtime_request(
+            runtime, root, "invoke", target="@everyone", message="broadcast"
+        )
+        await asyncio.wait_for(other_received.wait(), 1)
+        assert delivered == [("root/other", "broadcast", [])]
+    finally:
+        ready.set()
+        await asyncio.wait_for(spawn, 1)
+    while runtime._background_agent_tasks:
+        await asyncio.gather(*runtime._background_agent_tasks)
+    assert delivered[1:] == [
+        ("root/new", "assignment", []),
+        ("root/new", "broadcast", []),
+    ]
 
 
 async def test_failed_start_releases_name_and_capacity(runtime, monkeypatch):
@@ -93,26 +143,48 @@ async def test_failed_start_releases_name_and_capacity(runtime, monkeypatch):
     assert not runtime._subagent_start_tasks
     assert set(runtime._manager._agents) == {root}
     fail = False
-    assert (
-        await runtime._spawn_runtime_subagent(root, "worker") == "root/worker"
-    )
+    agent_id, path = await runtime._spawn_runtime_subagent(root, "worker")
+    assert path == "root/worker"
+    assert runtime._hierarchies[root][path] == agent_id
 
 
-@pytest.mark.parametrize("operation", ["stop", "close"])
-async def test_shutdown_cancels_pending_startup(
-    runtime, monkeypatch, operation
+@pytest.mark.parametrize(
+    ("operation", "error", "reason"),
+    [
+        ("fail", RuntimeError, "startup failed"),
+        ("stop", ValueError, "stopped during startup"),
+        ("close", ValueError, "stopped during startup"),
+    ],
+)
+async def test_aborted_startup_settles_buffered_messages(
+    runtime, monkeypatch, operation, error, reason
 ):
     root = runtime.agents["chat"].runtime_id
-    started = asyncio.Event()
+    starting = asyncio.Event()
+    fail = asyncio.Event()
 
     async def start(_agent_id):
-        started.set()
-        await asyncio.Event().wait()
+        starting.set()
+        await fail.wait()
+        raise RuntimeError("startup failed")
 
+    invoke = AsyncMock()
     monkeypatch.setattr(runtime._manager, "start_agent", start)
-    spawn = asyncio.create_task(runtime._spawn_runtime_subagent(root, "worker"))
-    await asyncio.wait_for(started.wait(), 1)
-    if operation == "stop":
+    monkeypatch.setattr(runtime._manager, "invoke", invoke)
+    spawn = asyncio.create_task(
+        runtime_request(
+            runtime, root, "spawn", name="worker", message="assignment"
+        )
+    )
+    await asyncio.wait_for(starting.wait(), 1)
+    follow_up = asyncio.create_task(
+        runtime.run_active_agent("root/worker", "follow up")
+    )
+    await asyncio.sleep(0)
+    assert runtime.hierarchy_status()[-1].pending_messages == 2
+    if operation == "fail":
+        fail.set()
+    elif operation == "stop":
         result = await asyncio.wait_for(
             runtime._stop_runtime_subagent(root, "worker"), 1
         )
@@ -123,12 +195,18 @@ async def test_shutdown_cancels_pending_startup(
             runtime._validate_message_target(root, "worker")
     else:
         await asyncio.wait_for(runtime.aclose(), 1)
-    with pytest.raises(ValueError, match="stopped during startup"):
+    with pytest.raises(error, match=reason):
         await asyncio.wait_for(spawn, 1)
+    with pytest.raises(RuntimeError, match="root/worker"):
+        await asyncio.wait_for(follow_up, 1)
     await asyncio.gather(*runtime._background_teardown_tasks)
+    invoke.assert_not_awaited()
+    assert not runtime._buffered_agent_messages
+    assert not runtime._working_counts
+    assert not runtime._background_agent_tasks
     assert not runtime._subagent_start_tasks
     assert not runtime._dynamic_runtime_ids
-    if operation == "stop":
+    if operation != "close":
         assert runtime._hierarchies[root] == {"root": root}
         assert set(runtime._manager._agents) == {root}
     else:
@@ -149,7 +227,35 @@ async def test_cancel_before_startup_task_runs_releases_reservation(
 
     monkeypatch.setattr(asyncio, "create_task", cancelled_start)
     with pytest.raises(ValueError, match="stopped during startup"):
-        await runtime._spawn_runtime_subagent(root, "worker")
+        await runtime_request(
+            runtime, root, "spawn", name="worker", message="assignment"
+        )
     assert runtime._hierarchies[root] == {"root": root}
     assert not runtime._subagent_start_tasks
+    assert not runtime._buffered_agent_messages
     assert set(runtime._manager._agents) == {root}
+
+
+async def test_reusing_address_creates_a_new_thread(runtime, monkeypatch):
+    root = runtime.agents["chat"].runtime_id
+
+    async def start(_agent_id):
+        pass
+
+    monkeypatch.setattr(runtime._manager, "start_agent", start)
+    original, path = await runtime._spawn_runtime_subagent(root, "worker")
+    await runtime._stop_runtime_subagent(root, path)
+    await asyncio.gather(*runtime._background_teardown_tasks)
+    replacement, same_path = await runtime._spawn_runtime_subagent(
+        root, "worker"
+    )
+    assert path == same_path
+    assert original != replacement
+    assert original not in runtime._agent_configs
+    assert runtime._resolve_path(root, path) == (replacement, path)
+    assert (
+        runtime._manager._entry(replacement)
+        .spec.config["ursa_config"]
+        .thread_id
+        == replacement
+    )

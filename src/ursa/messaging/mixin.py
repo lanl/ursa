@@ -22,6 +22,7 @@ from typing import (
 from ursa.agents.base import _INVOKE_DEPTH, BaseAgent, InputLike
 from ursa.messaging.coordination import (
     MessageWait,
+    SubagentNameError,
     check_capacity,
     resolve_message_routes,
     validate_subagent_name,
@@ -625,7 +626,9 @@ class MailboxMixin:
         agent._ensure_hierarchy_accepting_messages()
         with self.root_agent._subagent_hierarchy_lock:
             if name in self._subagents:
-                raise ValueError(f"Subagent name already exists: {name!r}")
+                raise SubagentNameError(
+                    f"Subagent name already exists: {name!r}"
+                )
             if agent is self:
                 raise ValueError("An agent cannot be its own subagent")
             if agent.parent_agent is not None:
@@ -728,6 +731,8 @@ class MailboxMixin:
     def resolve_agent(self, target: str | MailboxMixin) -> MailboxMixin:
         """Resolve an object, relative path, or root-qualified path."""
         if isinstance(target, MailboxMixin):
+            if target.root_agent is not self.root_agent:
+                raise ValueError("Target belongs to a different hierarchy")
             return target
         if not isinstance(target, str) or not target.strip():
             raise TypeError("target must be a MailboxMixin or non-empty path")

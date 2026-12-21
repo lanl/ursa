@@ -53,6 +53,7 @@ from ursa.cli.config import (
     EmbModelConfig,
     InferenceProviderConfig,
     ModelConfig,
+    UrsaConfig,
 )
 from ursa.cli.tui.agent_info import AgentDetails, ToolDetails, load_agent_tools
 from ursa.cli.tui.helpers import _fuzzy_score
@@ -158,14 +159,10 @@ class PromptArea(TextArea):
     def action_insert_newline(self) -> None:
         self.insert("\n")
 
-    def action_clear_prompt(self) -> None:
-        if not self.text and (
-            getattr(self.app, "_active_agent_runs", 0)
-            or getattr(self.app, "_agent_running", False)
-        ):
-            explain = getattr(self.app, "action_cancel_agent", None)
-            if callable(explain):
-                explain()
+    async def action_clear_prompt(self) -> None:
+        if not self.text:
+            # A delegated turn may outlive every user-submitted prompt.
+            await self.app.run_action("cancel_agent")
             return
         self._remember(self.text)
         self._history_index = len(self.prompt_history)
@@ -1886,20 +1883,20 @@ class WelcomeBanner(Vertical):
     def on_resize(self) -> None:
         self._fit_metadata()
 
-    def _config_snapshot(self) -> Text:
-        embedding = self.runtime.config.emb_model
+    def _config_snapshot(self, config: UrsaConfig) -> Text:
+        embedding = config.emb_model
         return Text(
             "\n".join([
-                f"LLM        {self.runtime.config.llm_model.pretty_repr()}",
+                f"LLM        {config.llm_model.pretty_repr()}",
                 f"Embedding  {embedding.pretty_repr() if embedding else 'none'}",
                 f"Group      {getattr(self.runtime, 'group', None) or 'default'}",
             ])
         )
 
-    def refresh_config(self) -> None:
+    def refresh_config(self, config: UrsaConfig) -> None:
         """Refresh the displayed runtime configuration snapshot."""
         self.query_one("#welcome-config-values", Static).update(
-            self._config_snapshot()
+            self._config_snapshot(config)
         )
 
     def compose(self) -> ComposeResult:
@@ -1916,7 +1913,8 @@ class WelcomeBanner(Vertical):
                         id="welcome-workspace",
                     )
                 yield Static(
-                    self._config_snapshot(), id="welcome-config-values"
+                    self._config_snapshot(self.runtime.config),
+                    id="welcome-config-values",
                 )
         yield Static(
             f"Tip: {self.tip}",

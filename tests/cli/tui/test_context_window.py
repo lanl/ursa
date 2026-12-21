@@ -100,7 +100,8 @@ async def test_model_switch_refreshes_effective_threshold(
     hitl.model = SimpleNamespace(profile={"max_input_tokens": 128000})
     reconfigure = hitl.reconfigure_models
 
-    async def reconfigure_models(chat, embedding):
+    async def reconfigure_models(chat, embedding, *, path):
+        assert path == "root"
         await reconfigure(chat, embedding)
         if chat.model == "custom-known":
             hitl.model.profile = {"max_input_tokens": 32768}

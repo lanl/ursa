@@ -314,8 +314,9 @@ class ExecutionAgent(MailboxMixin, AgentWithTools, BaseAgent[ExecutionState]):
 
         # 4) Invoke the LLM with the prepared message sequence.
         try:
+            # Inherit the current turn's callbacks, including managed usage.
             response = self.tool_llm.invoke(
-                messages, self.nested_config(config, tags=["agent"])
+                messages, config=self.nested_config(config, tags=["agent"])
             )
             new_state["messages"].append(response)
         except Exception as e:  # noqa: BLE001

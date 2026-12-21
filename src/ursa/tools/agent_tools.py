@@ -12,6 +12,8 @@ from langchain_core.tools import tool
 
 from ursa.messaging.coordination import (
     SubagentLimitError,
+    SubagentNameError,
+    SubagentType,
     wait_targets,
     wait_timeout,
 )
@@ -172,16 +174,15 @@ def build_agent_tools(agent: MailboxMixin) -> list[BaseTool]:
     async def spawn_agent(
         name: str,
         message: str,
-        agent_type: str | None = None,
+        agent_type: SubagentType | None = None,
     ) -> str:
         """Spawn a child and queue its initial task without waiting for a reply.
 
         The name is a single path component. It is joined to the launching
         agent's path, so a child named ``reviewer`` launched by ``root`` is
         addressed as ``root/reviewer``. Use ``wait_for`` when synchronization
-        is needed. In a managed runtime, ``agent_type`` optionally selects the
-        configured URSA agent implementation; omit it to inherit the caller's
-        type.
+        is needed. Omit ``agent_type`` to inherit the caller's type. In a
+        managed runtime you may also select ``chat`` or ``execute``.
 
         When creating independent teammates, emit all their spawn_agent calls
         together in one response, then wait. Include the child's identity,
@@ -202,7 +203,7 @@ def build_agent_tools(agent: MailboxMixin) -> list[BaseTool]:
                 child = agent.spawn_subagent(name)
                 path = child.agent_path
                 result = await post_local_agent(child, message)
-        except SubagentLimitError as exc:
+        except (SubagentLimitError, SubagentNameError) as exc:
             raise ToolException(str(exc)) from exc
         except RuntimeError as exc:
             # Runtime policy failures cross the process boundary as a generic

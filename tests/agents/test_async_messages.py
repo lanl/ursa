@@ -75,6 +75,35 @@ def hierarchy_tool(agent: MailboxMixin, name: str):
     return {tool.name: tool for tool in build_agent_tools(agent)}[name]
 
 
+def test_spawn_tool_exposes_only_messaging_agent_types(mailbox):
+    spawn = hierarchy_tool(mailbox(), "spawn_agent")
+    agent_type = spawn.args["agent_type"]
+    assert agent_type["default"] is None
+    assert agent_type["anyOf"] == [
+        {"enum": ["chat", "execute"], "type": "string"},
+        {"type": "null"},
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "error"),
+    [
+        ("bad/name", "Subagent names"),
+        ("root", "reserved"),
+        ("taken", "already exists"),
+    ],
+)
+async def test_local_spawn_name_errors_are_recoverable(mailbox, name, error):
+    root = mailbox()
+    original = root.spawn_subagent("taken")
+    spawn = hierarchy_tool(root, "spawn_agent")
+    with pytest.raises(ToolException, match=error):
+        await spawn.ainvoke({"name": name, "message": "Invalid task."})
+    assert root.subagents == {"taken": original}
+    await spawn.ainvoke({"name": "worker", "message": "Valid task."})
+    assert root.resolve_agent("worker").agent_path == "root/worker"
+
+
 @pytest.mark.parametrize("agent_type", [BasicChatAgent, PlanningAgent])
 def test_plain_agents_have_no_mailbox(
     mailbox, chat_model, tmp_path, agent_type
@@ -161,6 +190,13 @@ async def test_user_can_post_and_request_messages(mailbox):
         "sender": "user",
         "recipient": agent.agent_path,
     }
+
+
+async def test_direct_recipient_must_belong_to_the_same_hierarchy(mailbox):
+    first, second = mailbox(), mailbox()
+    with pytest.raises(ValueError, match="different hierarchy"):
+        await first.send_message(second, "private")
+    assert second.received == []
 
 
 async def test_agents_spawn_hierarchies_and_message_siblings(mailbox):

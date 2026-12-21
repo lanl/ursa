@@ -5,6 +5,7 @@ import sys
 import threading
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from keyring.errors import KeyringLocked
@@ -39,18 +40,26 @@ from ursa.cli.tui.widgets import (
     MessageCard,
     MessagesScreen,
     ModelScreen,
+    ModelSelection,
     PromptArea,
     QueuedMessage,
     TermsScreen,
     WelcomeBanner,
 )
+from ursa.runtime import AgentRuntime
 
 
 def _activate_hierarchy(runtime, *paths):
     root_id = runtime.agents["chat"].runtime_id
     runtime._active_root_id = root_id
-    runtime._active_agent_ready.set()
-    runtime._hierarchies[root_id] = {path: f"runtime:{path}" for path in paths}
+    runtime._hierarchies[root_id] = {
+        path: root_id if path == "root" else f"runtime:{path}" for path in paths
+    }
+    for path, runtime_id in runtime._hierarchies[root_id].items():
+        runtime._runtime_paths[runtime_id] = path
+        runtime._runtime_roots[runtime_id] = root_id
+        runtime._runtime_agent_names[runtime_id] = "chat"
+        runtime._agent_configs[runtime_id] = runtime.config
     return root_id
 
 
@@ -95,6 +104,36 @@ def test_hierarchy_activity_uses_uniform_labels():
         })
         == "Thinking: checking imports"
     )
+
+
+async def test_coordination_history_follows_the_effective_session_thread(app):
+    other = UrsaTextualApp(make_runtime(app.runtime.workspace))
+    resumed = UrsaTextualApp(
+        AgentRuntime(
+            app.runtime.config.model_copy(
+                update={"thread_id": app.runtime.thread_id}
+            )
+        )
+    )
+    try:
+        await app.record_hierarchy_message(
+            "root", ("root/writer",), "first session"
+        )
+        [message] = await app.message_store.messages()
+        assert app.runtime.thread_id != other.runtime.thread_id
+        assert await other.message_store.messages() == []
+        assert await other.message_store.message_body(message.id) is None
+        assert await resumed.message_store.messages() == [message]
+        assert (
+            await resumed.message_store.message_body(message.id)
+            == "first session"
+        )
+    finally:
+        await asyncio.gather(
+            app.runtime.aclose(),
+            other.runtime.aclose(),
+            resumed.runtime.aclose(),
+        )
 
 
 async def test_coordination_command_shows_live_collapsible_colored_log(app):
@@ -203,7 +242,7 @@ async def test_welcome_banner_starts_at_top_of_conversation(tmp_path, app):
 
 async def test_prompt_submission_events_and_history(app):
     runtime = app.runtime
-    _activate_hierarchy(runtime, "root")
+    root_id = _activate_hierarchy(runtime, "root")
     calls = []
 
     async def run_agent(name, prompt, callbacks=None):
@@ -246,11 +285,11 @@ async def test_prompt_submission_events_and_history(app):
         assert app.input_tokens == 30
         assert app.output_tokens == 7
         assert app.cached_tokens == 12
-        assert app._agent_token_usage["root"].input_tokens == 30
-        assert app._agent_token_usage["root"].output_tokens == 7
-        assert app._agent_token_usage["root"].cached_tokens == 12
-        assert app._agent_token_usage["root"].total_tokens == 37
-        assert app._agent_last_activity["root"] == "Running read file"
+        assert app._agent_token_usage[root_id].input_tokens == 30
+        assert app._agent_token_usage[root_id].output_tokens == 7
+        assert app._agent_token_usage[root_id].cached_tokens == 12
+        assert app._agent_token_usage[root_id].total_tokens == 37
+        assert app._agent_last_activity[root_id] == "Running read file"
         status = str(app.query_one("#status", Static).content)
         assert "37 tokens" in status
         assert "input" not in status
@@ -315,6 +354,8 @@ async def test_root_view_hides_duplicate_child_progress_during_initial_run(
     app,
 ):
     runtime = app.runtime
+    root_id = _activate_hierarchy(runtime, "root", "root/player1")
+    player_id = runtime.active_agent_thread_id("root/player1")
     child_started = asyncio.Event()
     release = asyncio.Event()
 
@@ -335,21 +376,223 @@ async def test_root_view_hides_duplicate_child_progress_during_initial_run(
         await child_started.wait()
         await pilot.pause()
 
-        root_turn = app._agent_turns["root"]
-        child_turn = app._agent_turns["root/player1"]
+        root_turn = app._agent_turns[root_id]
+        child_turn = app._agent_turns[player_id]
         assert app._active_agent_path == "root"
-        assert app._view_agent_path == "root"
         assert not root_turn.has_class("hidden")
         assert child_turn.has_class("hidden")
 
-        app._active_agent_path = "root/player1"
-        app._view_agent_path = "root/player1"
-        app._apply_agent_turn_visibility()
+        app._select_subagent_path("root/player1")
         assert root_turn.has_class("hidden")
         assert not child_turn.has_class("hidden")
 
         release.set()
         await app.workers.wait_for_complete()
+
+        assert app._active_agent_path == "root/player1"
+        assert root_turn.has_class("hidden")
+        assert not child_turn.has_class("hidden")
+
+        async def followup(path, prompt, *, callbacks, on_start):
+            await on_start()
+            return "Player reply"
+
+        runtime.run_active_agent = AsyncMock(side_effect=followup)
+        await app.submit_prompt(PromptArea.Submitted("next"))
+        await app.workers.wait_for_complete()
+        assert runtime.run_active_agent.await_args.args == (
+            "root/player1",
+            "next",
+        )
+
+
+@pytest.mark.parametrize("with_ids", [False, True])
+async def test_late_reply_to_root_updates_its_own_progress_turn(app, with_ids):
+    root_id = _activate_hierarchy(app.runtime, "root", "root/writer")
+    delivery = {"thread_id": root_id, "message_id": "reply"} if with_ids else {}
+    metadata = {"ursa_message_recipient": "root"}
+    if with_ids:
+        metadata.update(ursa_thread_id=root_id, ursa_message_id="reply")
+
+    async with app.run_test():
+        original = Turn(
+            "delegate",
+            app.runtime.workspace,
+            agent_path="root",
+            thread_id=root_id,
+        )
+        await app._mount_existing_turn(original)
+        handler = TextualEventHandler(app, original)
+        original.finish_activity()
+        app._set_active_agent("root/writer")
+        await handler.on_agent_message_start("root", **delivery)
+        reply = app._agent_turns[root_id]
+        await handler.on_tool_start(
+            {"name": "inspect_code"}, "", run_id="inspect", metadata=metadata
+        )
+        await handler.on_tool_end("done", run_id="inspect")
+        await handler.on_llm_end(
+            SimpleNamespace(llm_output={"token_usage": {"total_tokens": 15}}),
+            metadata=metadata,
+        )
+        await handler.on_agent_message_end("root", succeeded=True, **delivery)
+
+        assert reply is not original and reply.activity_finished
+        assert reply.query_one(ToolCallCard).completed
+        assert reply.token_usage == 15
+        assert not original.query(ToolCallCard)
+        assert original.token_usage == 0
+        assert app._agent_turns[root_id] is reply
+        assert app._active_agent_path == "root/writer"
+        assert not handler.delegated_turns
+
+
+@pytest.mark.parametrize("path", ["root", "root/reviewer"])
+async def test_reusing_a_path_isolates_turns_usage_and_activity(app, path):
+    runtime = app.runtime
+    root_id = _activate_hierarchy(runtime, "root", "root/reviewer")
+    original_id = runtime.active_agent_thread_id(path)
+
+    def row():
+        return next(
+            row for row in app._subagent_status_rows() if row.path == path
+        )
+
+    async with app.run_test():
+        app._set_active_agent(path)
+        handler = TextualEventHandler(app, Turn("delegate", runtime.workspace))
+        await handler.on_agent_message_start(
+            path, thread_id=original_id, message_id="old"
+        )
+        original_turn = app._agent_turns[original_id]
+        old_metadata = {
+            "ursa_message_recipient": path,
+            "ursa_thread_id": original_id,
+            "ursa_message_id": "old",
+        }
+        await handler.on_llm_start(metadata=old_metadata)
+        usage = SimpleNamespace(llm_output={"token_usage": {"total_tokens": 9}})
+        await handler.on_llm_end(usage, metadata=old_metadata)
+        assert row().tokens == 9 and row().last_action == "Thinking…"
+
+        if path == "root":
+            new_id = runtime.agents["execute"].runtime_id
+            runtime._active_root_id = new_id
+            runtime._hierarchies[new_id] = {"root": new_id}
+        else:
+            new_id = "replacement"
+            runtime._hierarchies[root_id][path] = new_id
+        assert row().tokens == 0 and row().last_action == "No activity yet"
+        await handler.on_agent_message_start(
+            path, thread_id=new_id, message_id="new"
+        )
+        replacement = app._agent_turns[new_id]
+        assert original_turn.has_class("hidden")
+        assert not replacement.has_class("hidden")
+
+        # Late events for the retired agent must leave the replacement alone.
+        await handler.on_llm_end(usage, metadata=old_metadata)
+        await handler.on_agent_message_end(
+            path, thread_id=original_id, message_id="old", succeeded=False
+        )
+        assert (
+            original_turn.activity_finished
+            and not replacement.activity_finished
+        )
+        assert app._agent_token_usage[original_id].total_tokens == 18
+        assert app._agent_turns[new_id] is replacement
+        assert row().tokens == 0 and row().last_action == "No activity yet"
+        await handler.on_agent_message_end(
+            path, thread_id=new_id, message_id="new", succeeded=True
+        )
+        assert replacement.activity_finished
+
+
+@pytest.mark.parametrize(
+    "error", [RuntimeError("startup failed"), asyncio.CancelledError()]
+)
+async def test_failed_launch_settles_queued_followup(app, monkeypatch, error):
+    runtime = app.runtime
+    starting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def start_agent(_runtime_id):
+        starting.set()
+        await release.wait()
+        raise error
+
+    monkeypatch.setattr(runtime, "_ensure_registered", AsyncMock())
+    monkeypatch.setattr(runtime._manager, "start_agent", start_agent)
+
+    async with app.run_test(size=(100, 36)) as pilot:
+        async with asyncio.timeout(5):
+            await app.submit_prompt(PromptArea.Submitted("begin"))
+            await starting.wait()
+            await app.submit_prompt(PromptArea.Submitted("follow up"))
+            assert app._active_agent_runs == 2
+            release.set()
+            await assert_eventually(pilot, lambda: not app._active_agent_runs)
+        assert app._active_agent_runs == 0
+        assert app.query_one(QueuedMessage).has_class("delivery-failed")
+
+
+async def test_models_follow_the_selected_agent(
+    app, monkeypatch, model_discovery
+):
+    runtime = app.runtime
+    child = "root/player1"
+    root_id = _activate_hierarchy(runtime, "root", child)
+    child_id = runtime._hierarchies[root_id][child]
+    root_model = runtime.config.llm_model
+    child_config = runtime.config.model_copy(
+        update={
+            "llm_model": root_model.model_copy(update={"model": "first-child"})
+        }
+    )
+
+    runtime._agent_configs[child_id] = child_config
+    switch = AsyncMock()
+    monkeypatch.setattr(runtime._manager, "reconfigure_agent", switch)
+    model_discovery(lambda config: [])
+
+    async with app.run_test(size=(100, 36)) as pilot:
+        app._select_subagent_path(child)
+        await app.workers.wait_for_complete()
+        turn = app._agent_turns[child_id]
+        usage = SimpleNamespace(llm_output={"token_usage": {"total_tokens": 9}})
+        await TextualEventHandler(app, turn).on_llm_end(usage)
+        turn.finish_activity()
+        await app._show_command("models")
+        assert isinstance(app.screen, ModelScreen)
+        assert app.screen.chat.model == "first-child"
+        app.screen.dismiss(
+            ModelSelection(
+                chat=child_config.llm_model.model_copy(
+                    update={"model": "new-child"}
+                ),
+                embedding=None,
+            )
+        )
+        await pilot.pause()
+        await app.workers.wait_for_complete()
+
+        assert app._active_agent_path == child
+        assert switch.await_args.args[0] == child_id
+        assert runtime.agent_config(child).llm_model.model == "new-child"
+        assert runtime.subagent_paths() == ["root", child]
+        next_turn = await app.start_agent_activity(child)
+        await TextualEventHandler(app, next_turn).on_llm_end(usage)
+        next_turn.finish_activity()
+        assert next_turn is not turn and next_turn.token_usage == 9
+        assert app._agent_token_usage[child_id].total_tokens == 18
+        assert runtime.config.llm_model == root_model
+        assert "new-child" in app._status_markdown()
+        assert "new-child" in app._resolved_config_yaml()
+        banner = app.query_one("#welcome-config-values", Static)
+        assert "new-child" in banner.content.plain
+        app._select_subagent_path("root")
+        assert root_model.model in app._status_markdown()
+        assert root_model.model in banner.content.plain
 
 
 async def test_agent_exception_card_expands_to_full_traceback(app):
@@ -509,7 +752,7 @@ async def test_controls_during_active_work(app, notifications, key):
         if key == "ctrl+c":
             assert not prompt.disabled
             assert any(worker.group == "agent" for worker in app.workers)
-            assert message == "Stopped chat at its last committed state."
+            assert message == "Stopped root at its last committed state."
             assert options["severity"] == "warning"
         elif key == "ctrl+l":
             assert turn.is_mounted
@@ -751,6 +994,7 @@ async def test_subagents_command_switches_message_and_progress_target(
 ):
     runtime = app.runtime
     _activate_hierarchy(runtime, "root", "root/researcher")
+    researcher_id = runtime.active_agent_thread_id("root/researcher")
     messages = []
 
     async def run_active_agent(
@@ -766,7 +1010,6 @@ async def test_subagents_command_switches_message_and_progress_target(
 
     runtime.run_active_agent = run_active_agent
     app._active_agent_path = "root"
-    app._message_mode = True
 
     async with app.run_test(size=(100, 36)) as pilot:
         root_turn = Turn("delegate", tmp_path, agent_path="root")
@@ -779,15 +1022,9 @@ async def test_subagents_command_switches_message_and_progress_target(
             run_id="child-tool",
             metadata={"ursa_message_recipient": "root/researcher"},
         )
-        assert (
-            app._agent_last_activity["root/researcher"]
-            == "Running inspect code"
-        )
+        assert app._agent_last_activity[researcher_id] == "Running inspect code"
         await handler.on_agent_message_end("root/researcher", succeeded=True)
-        assert (
-            app._agent_last_activity["root/researcher"]
-            == "Running inspect code"
-        )
+        assert app._agent_last_activity[researcher_id] == "Running inspect code"
 
         await app._show_command("subagents")
         assert isinstance(app.screen, HotlistScreen)
@@ -795,7 +1032,7 @@ async def test_subagents_command_switches_message_and_progress_target(
         assert await wait_for(
             pilot, lambda: app._active_agent_path == "root/researcher"
         )
-        child_turn = app._agent_turns["root/researcher"]
+        child_turn = app._agent_turns[researcher_id]
         assert not child_turn.has_class("hidden")
         assert root_turn.has_class("hidden")
         assert len(child_turn.query(ToolCallCard)) == 1

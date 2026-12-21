@@ -21,7 +21,7 @@ import traceback
 from collections.abc import Awaitable, Callable, Coroutine, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partialmethod, wraps
 from pathlib import Path
@@ -1018,6 +1018,21 @@ class AgentManager:
         )
         async with asyncio.timeout(timeout):
             return await asyncio.shield(result)
+
+    async def reconfigure_agent(
+        self, agent_id: str, config: Mapping[str, Any]
+    ) -> None:
+        """Apply a new configuration and retain it for restarts and migration."""
+        entry = self._entry(agent_id)
+        candidate = replace(entry.spec, config=config)
+        async with entry.lifecycle_lock:
+            if entry.status is not AgentStatus.READY:
+                # A failed first launch has no live agent to update. Retrying
+                # its old factory here would prevent correcting the model.
+                entry.spec = candidate
+                return
+        await self.call(agent_id, "reconfigure", candidate.config)
+        entry.spec = candidate
 
     def _request(
         self,

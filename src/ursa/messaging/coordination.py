@@ -6,9 +6,14 @@ import asyncio
 import re
 from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
-from typing import Generic, TypeVar
+from typing import Generic, Literal, TypeVar
 
 T = TypeVar("T")
+SubagentType = Literal["chat", "execute"]
+
+
+class SubagentNameError(ValueError):
+    """A child name is invalid or already in use by a sibling."""
 
 
 class SubagentLimitError(RuntimeError):
@@ -17,12 +22,12 @@ class SubagentLimitError(RuntimeError):
 
 def validate_subagent_name(name: str) -> None:
     """Accept a single, unambiguous hierarchy path component."""
-    if (
-        not isinstance(name, str)
-        or name in {"self", "parent", "root"}
-        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name)
+    if name in ("self", "parent", "root"):
+        raise SubagentNameError(f"Subagent name {name!r} is reserved")
+    if not isinstance(name, str) or not re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_.-]*", name
     ):
-        raise ValueError(
+        raise SubagentNameError(
             "Subagent names must start with an alphanumeric character and "
             "contain only letters, digits, '.', '-', or '_'"
         )
@@ -159,14 +164,23 @@ def wait_result(
 ) -> str:
     if wait_all and len(completed) > 1:
         if any(relation for _, relation in completed):
+
+            def state(relation: str | None) -> str:
+                if relation is None:
+                    return "finished"
+                if relation == "stopped":
+                    return relation
+                return f"waiting on you {relation}"
+
             details = ", ".join(
-                f"{path} ({'finished' if relation is None else f'waiting on you {relation}'})"
-                for path, relation in completed
+                f"{path} ({state(relation)})" for path, relation in completed
             )
             return f"All agents are ready for this wait: {details}."
         verb = "have already finished" if already_finished else "finished"
         return f"All agents {verb} their work: {', '.join(path for path, _ in completed)}."
     path, relation = completed[0]
+    if relation == "stopped":
+        return f"Agent {path} was stopped."
     if relation:
         return f"Agent {path} is ready for this wait because it is waiting on you {relation}."
     verb = "has already finished" if already_finished else "finished"
