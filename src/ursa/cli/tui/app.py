@@ -1334,9 +1334,7 @@ class UrsaTextualApp(App[None]):
 
     def _resolved_config_yaml(self) -> str:
         """Serialize the active, already-resolved runtime configuration."""
-        values = config_file_value(
-            self._selected_config, include_defaults=True
-        )
+        values = config_file_value(self._selected_config, include_defaults=True)
         model = getattr(self.runtime, "initialized_model", None)
         if not hasattr(self.runtime, "initialized_model"):
             model = getattr(self.runtime, "model", None)

@@ -843,6 +843,6 @@ async def test_runner_config_contains_only_host_materialized_secrets(
     assert runner_config.inference_providers == {}
     assert runner_config.subagents.llm_model is None
     assert runner_config.llm_model.api_key == SecretStr("model-secret")
-    assert runner_config.mcp_servers["tools"].headers == {
+    assert runner_config.mcp_servers["tools"]["headers"] == {
         "Authorization": "Bearer mcp-secret"
     }

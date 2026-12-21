@@ -11,6 +11,7 @@ from ursa.cli.config import (
 class FakeAgent:
     description = "A configured test agent."
     config = {"mode": "test"}
+    runtime_id = "test-thread"
 
 
 class FakeHITL:
