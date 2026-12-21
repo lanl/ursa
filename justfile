@@ -107,3 +107,7 @@ pygrep pattern:
 [no-cd]
 python:
     uv run ipython --no-autoindent
+
+[windows]
+install-wxc-exec:
+    uv run ursa-dev install-wxc-exec

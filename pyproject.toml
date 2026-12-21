@@ -72,6 +72,7 @@ classifiers = [
 [project.scripts]
 ursa = "ursa.cli:main"
 ursa-dashboard = "ursa_dashboard.main:app"
+ursa-dev = "ursa_dev:main"
 
 [project.urls]
 Homepage = "https://github.com/lanl/ursa"
