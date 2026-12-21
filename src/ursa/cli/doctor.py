@@ -19,7 +19,7 @@ from rich.console import Console
 from rich.text import Text
 from yaml import YAMLError
 
-from ursa.cli.config import UrsaConfig
+from ursa.cli.config import ModelConfig, UrsaConfig
 from ursa.util.health import (
     PROBE_TIMEOUT_SECONDS,
     probe_chat_config,
@@ -29,6 +29,7 @@ from ursa.util.health import (
     probe_mcp_server,
     run_probe_with_deadline,
 )
+from ursa.util.inference_providers import ProviderConfig, probe_model_listing
 from ursa.util.secrets import SecretReference, SecretTemplate
 
 _FAILURES = (Exception, SystemExit, asyncio.CancelledError)
@@ -235,10 +236,12 @@ def _resolve_secret(
 
 
 def _resolve_api_key(
-    context: DoctorContext, config: Any, username: str | None
-) -> tuple[Any, tuple[str, ...]]:
-    key = getattr(config, "api_key", None)
+    context: DoctorContext, username: str | None, config: ProviderConfig
+) -> tuple[ProviderConfig, tuple[str, ...]]:
+    key = config.api_key
     if isinstance(key, SecretReference):
+        if isinstance(config, ModelConfig):
+            username = config.inference_provider or config.model_provider
         value = _resolve_secret(context, key, username)
         return config.model_copy(update={"api_key": SecretStr(value)}), (value,)
     return (
@@ -293,11 +296,8 @@ def _check_entries(
     title: str,
     entries: Mapping[str, Any],
     resolve: Callable[[DoctorContext, str, Any], tuple[Any, tuple[str, ...]]],
-    probe: Callable[..., Any],
+    check: Callable[..., CheckResult],
     empty: tuple[CheckStatus, str],
-    *,
-    named: bool = False,
-    failure_message: Callable[[str], str] | None = None,
 ) -> CheckResult:
     if not entries:
         return CheckResult(title, *empty)
@@ -305,83 +305,65 @@ def _check_entries(
     for name, value in entries.items():
         try:
             value, secrets = resolve(context, name, value)
-            args = (name, value) if named else (value,)
-            result = _attempt(
-                name,
-                probe,
-                *args,
-                secrets=secrets,
-                failure_message=failure_message,
-            )
+            result = check(name, value, secrets=secrets)
         except _FAILURES as exc:
             result = CheckResult(name, CheckStatus.ERROR, exc)
         checks.append(result)
     return CheckResult.group(title, checks)
 
 
-def check_inference_providers(context: DoctorContext) -> CheckResult:
-    if context.config is None:
-        return _unavailable("Inference providers")
-    referenced = {
-        model.inference_provider
-        for field_name in ("llm_model", "emb_model")
-        if (model := getattr(context.config, field_name, None)) is not None
-        and model.inference_provider is not None
-    }
-    providers = {
-        name: provider
-        for name, provider in context.config.inference_providers.items()
-        if name != "openai" or name in referenced
-    }
+def _check_models(
+    context: DoctorContext,
+    section: str,
+    entries: Mapping[str, ProviderConfig],
+    probes: Sequence[tuple[str, Callable[..., str], tuple[Any, ...]]],
+) -> CheckResult:
+    def check(
+        label: str, config: ProviderConfig, *, secrets: Sequence[str]
+    ) -> CheckResult:
+        checks = [
+            _attempt(name, probe, config, *args, secrets=secrets)
+            for name, probe, args in probes
+        ]
+        return CheckResult.group(label, checks)
+
     return _check_entries(
         context,
-        "Inference providers",
-        providers,
-        lambda ctx, name, value: _resolve_api_key(ctx, value, name),
-        probe_inference_provider,
+        section,
+        entries,
+        _resolve_api_key,
+        check,
         (CheckStatus.WARN, "No inference providers are configured"),
     )
 
 
-def _check_model(
-    context: DoctorContext,
-    section: str,
-    config: Any,
-    probes: Sequence[tuple[str | None, Callable[..., str], tuple[Any, ...]]],
-) -> CheckResult:
-    label = config.pretty_repr(short=True)
-    try:
-        config, secrets = _resolve_api_key(
-            context, config, config.inference_provider or config.model_provider
-        )
-        checks = [
-            _attempt(name or label, probe, config, *args, secrets=secrets)
-            for name, probe, args in probes
-        ]
-        result = (
-            CheckResult.group(label, checks)
-            if any(name is not None for name, _, _ in probes)
-            else checks[0]
-        )
-    except _FAILURES as exc:
-        result = CheckResult(label, CheckStatus.ERROR, exc)
-    return CheckResult.group(section, [result])
+def check_inference_providers(context: DoctorContext) -> CheckResult:
+    if context.config is None:
+        return _unavailable("Inference providers")
+    return _check_models(
+        context,
+        "Inference providers",
+        context.config.inference_providers,
+        (
+            ("Connection", probe_inference_provider, ()),
+            ("Model listing", probe_model_listing, ()),
+        ),
+    )
 
 
 def check_llm_models(context: DoctorContext) -> CheckResult:
     if context.config is None:
         return _unavailable("LLM model")
-    return _check_model(
+    model = context.config.llm_model
+    return _check_models(
         context,
         "LLM model",
-        context.config.llm_model,
-        tuple(
-            (name, probe_chat_config, (capability,))
-            for name, capability in (
-                ("Chat invocation", "chat"),
-                ("Tool calling", "tool"),
-                ("Structured output", "structured"),
-            )
+        {model.pretty_repr(short=True): model},
+        (
+            ("Model listing", probe_model_listing, ("chat",)),
+            ("Chat invocation", probe_chat_config, ("chat",)),
+            ("Tool calling", probe_chat_config, ("tool",)),
+            ("Structured output", probe_chat_config, ("structured",)),
         ),
     )
 
@@ -389,17 +371,21 @@ def check_llm_models(context: DoctorContext) -> CheckResult:
 def check_embedding_models(context: DoctorContext) -> CheckResult:
     if context.config is None:
         return _unavailable("Embedding model")
-    if context.config.emb_model is None:
+    model = context.config.emb_model
+    if model is None:
         return CheckResult(
             "Embedding model",
             CheckStatus.OK,
             "No embedding model is configured",
         )
-    return _check_model(
+    return _check_models(
         context,
         "Embedding model",
-        context.config.emb_model,
-        ((None, probe_embedding_model, ()),),
+        {model.pretty_repr(short=True): model},
+        (
+            ("Model listing", probe_model_listing, ("embedding",)),
+            ("Embedding invocation", probe_embedding_model, ()),
+        ),
     )
 
 
@@ -411,10 +397,8 @@ def check_mcp_servers(context: DoctorContext) -> CheckResult:
         "MCP servers",
         context.config.mcp_servers,
         _resolve_mcp_server,
-        probe_mcp_server,
+        check_mcp_server,
         (CheckStatus.OK, "No MCP servers are configured"),
-        named=True,
-        failure_message=_mcp_failure_message,
     )
 
 
