@@ -28,7 +28,7 @@ from abc import ABC, abstractmethod
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
-from functools import cached_property
+from functools import cached_property, wraps
 from pathlib import Path
 from types import MappingProxyType
 from typing import (
@@ -1743,6 +1743,7 @@ class BaseAgent(Generic[TState], ABC):
         # Init graph after subclass has been fully constructed
         orig_init = cls.__init__
 
+        @wraps(orig_init)
         def __init__(self, *args, **kwargs):
             orig_init(self, *args, **kwargs)
             self.__post_init__()
