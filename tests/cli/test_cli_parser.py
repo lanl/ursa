@@ -1248,7 +1248,6 @@ def test_resolve_ursa_config_use_web_only_fills_missing_values():
 
 
 def test_incompatible_network_policy_exits_cleanly(monkeypatch, capsys):
-    monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Linux")
     monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
     monkeypatch.setenv("URSA_SBX", "0")
 

@@ -28,7 +28,7 @@ _SAFETY_NAMESPACES = (("workspace", "file_edit"), ("workspace", "safe_codes"))
 
 
 def _bypass_assessment(level: str) -> SafetyAssessment | None:
-    if level.lower() in {"yolo", "none"}:
+    if level.strip().lower() in {"yolo", "none"}:
         return SafetyAssessment(
             is_safe=True, reason=f"User set safety level to {level}"
         )
@@ -161,13 +161,23 @@ def _execute_command(
             reason=safety_result.reason,
         )
         return tool_response
-    events.emit(
-        "Command passed safety check",
-        stage="safety_check",
-        query=query,
-        safe=True,
-        reason=safety_result.reason,
-    )
+    prompt_level = os.getenv("URSA_SAFETY_LEVEL", "default").strip().lower()
+    if prompt_level in {"yolo", "none"}:
+        events.emit(
+            "Command safety check bypassed",
+            stage="safety_check",
+            query=query,
+            safe=True,
+            reason=f"URSA_SAFETY_LEVEL={prompt_level}",
+        )
+    else:
+        events.emit(
+            "Command passed safety check",
+            stage="safety_check",
+            query=query,
+            safe=True,
+            reason=safety_result.reason,
+        )
 
     error = None
     exit_status = ""

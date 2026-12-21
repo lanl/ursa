@@ -6,6 +6,7 @@ from ursa.sandbox import (
     MacSandbox,
     NoSandbox,
     SandboxError,
+    WindowsSandbox,
 )
 
 
@@ -75,13 +76,18 @@ def test_terminal_prefix_only_grants_the_requested_pty(
         _ = sandbox.argv_prefix
 
 
-def test_factory_rejects_an_unsupported_platform(tmp_path, monkeypatch):
+def test_factory_builds_windows_sandbox(tmp_path, monkeypatch):
     monkeypatch.setenv("URSA_SBX", "1")
     monkeypatch.setenv("URSA_NETWORK_ACCESS", "1")
     monkeypatch.delenv("URSA_SAFETY_LEVEL", raising=False)
     monkeypatch.setattr("platform.system", lambda: "Windows")
-    with pytest.raises(SandboxError, match="Unsupported platform Windows"):
-        BaseSandbox._get_sandbox(tmp_path)
+    monkeypatch.setattr(WindowsSandbox, "is_working", lambda self: True)
+
+    sandbox = BaseSandbox._get_sandbox(tmp_path, timeout=7)
+
+    assert isinstance(sandbox, WindowsSandbox)
+    assert sandbox.timeout == 7
+    assert sandbox.access_network is True
 
 
 def test_factory_cannot_disable_sandbox_under_global_network_policy(

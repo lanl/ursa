@@ -341,3 +341,13 @@ def validate_model_provider(
             f"'{provider}': {exc}.\n\n"
             "Check the model name, provider endpoint, and API credentials."
         ) from exc
+
+
+def probe_model_listing(
+    config: ProviderConfig, model_type: Literal["chat", "embedding"] = "chat"
+) -> str:
+    """Report the result of the same model-list check used by the runtime."""
+    validate_model_provider(config, model_type)
+    if isinstance(config, ModelConfig):
+        return f"Provider advertises '{config.model}'"
+    return "Provider returned its model list"

@@ -34,13 +34,6 @@ def validate_network_sandbox_configuration() -> None:
     if network_access_enabled():
         return
     policy = "URSA_NETWORK_ACCESS=0"
-    if platform.system() == "Windows":
-        raise RuntimeError(
-            f"{policy} cannot provide command network protection on Windows "
-            "because URSA does not currently implement a Windows sandbox. "
-            "Unset the network policy variables or run URSA on Linux/macOS "
-            "with URSA_SBX=1."
-        )
     if os.getenv("URSA_SBX", "1") != "1":
         raise RuntimeError(
             f"{policy} is incompatible with URSA_SBX=0 because command "
@@ -88,27 +81,36 @@ class BaseSandbox(ABC):
         """Select the host backend and verify it can enforce its policy."""
         from ursa.sandbox.linux import LinuxBwrapSandbox
         from ursa.sandbox.mac import MacSandbox
+        from ursa.sandbox.win import WindowsSandbox
 
         validate_network_sandbox_configuration()
         workspace = Path(cwd)
         if (
             os.getenv("URSA_SBX", "1") != "1"
-            or os.getenv("URSA_SAFETY_LEVEL", "").lower() == "yolo"
+            or os.getenv("URSA_SAFETY_LEVEL", "").strip().lower() == "yolo"
         ):
             return NoSandbox(workspace, timeout)
         host = platform.system()
-        backend = {"Darwin": MacSandbox, "Linux": LinuxBwrapSandbox}.get(host)
+        backend = {
+            "Darwin": MacSandbox,
+            "Linux": LinuxBwrapSandbox,
+            "Windows": WindowsSandbox,
+        }.get(host)
         if backend is None:
             raise SandboxError(
                 f"Unsupported platform {host} for sandboxing. {_disable_sbx_suggestion}"
             )
-        sandbox = backend(
-            cwd=workspace,
-            timeout=timeout,
-            access_network=network_access_enabled()
+        backend_kwargs = {
+            "cwd": workspace,
+            "timeout": timeout,
+            "access_network": network_access_enabled()
             and os.getenv("URSA_ACCESS_NETWORK", "1") == "1",
-            extra_writable_paths=parse_extra_writable_paths(),
-            tty=tty,
+            "extra_writable_paths": parse_extra_writable_paths(),
+        }
+        if host != "Windows":
+            backend_kwargs["tty"] = tty
+        sandbox = backend(
+            **backend_kwargs,
         )
         if not sandbox.is_working():
             raise SandboxError(

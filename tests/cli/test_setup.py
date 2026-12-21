@@ -553,3 +553,29 @@ async def test_doctor_recheck_continue_and_stale_state(monkeypatch, app):
             lambda: app.page == "done",
             description="Continue to advance to the done page",
         )
+
+
+async def test_stdio_mcp_server_opens_and_switches_transport(app):
+    app.config = UrsaConfig.model_validate({
+        "mcp_servers": {"tools": {"transport": "stdio", "command": "tool"}}
+    })
+    async with app.run_test(size=(120, 42)) as pilot:
+        app._begin_entry("mcp", "tools")
+        await await_workers(app, pilot)
+        editor = app.mcp_tabs.editors()[0]
+        remote = editor.query_one(".mcp-remote-fields")
+        local = editor.query_one(".mcp-local-fields")
+        await eventually(
+            pilot,
+            lambda: remote.has_class("hidden")
+            and not local.has_class("hidden"),
+            description="only the local command fields to show",
+        )
+        transport = query(editor, f"#{editor.prefix}-transport", Select)
+        transport.value = "streamable_http"
+        await eventually(
+            pilot,
+            lambda: local.has_class("hidden")
+            and not remote.has_class("hidden"),
+            description="only the remote fields to show",
+        )

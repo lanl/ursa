@@ -495,7 +495,8 @@ class EntryDraftEditor(Vertical):
                 "MCP server",
                 on_change=self._credential_changed,
             ),
-            classes="mcp-remote-fields" if kind != "stdio" else "hidden",
+            classes="mcp-remote-fields"
+            + (" hidden" if kind == "stdio" else ""),
         )
         yield Vertical(
             self._help("command", "Command"),
