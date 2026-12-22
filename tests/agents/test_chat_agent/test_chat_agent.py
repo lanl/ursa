@@ -22,7 +22,7 @@ async def agent(chat_model, tmp_path):
     await agent.stop_message_loop(descendants=True)
 
 
-def test_network_policy_removes_builtin_network_tools(
+def test_network_policy_removes_builtin_network_tools_on_linux(
     monkeypatch, chat_model, tmpdir
 ):
     monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
@@ -303,8 +303,11 @@ def test_network_policy_removes_builtin_network_tools(
 
     agent = ChatAgent(llm=chat_model, workspace=tmpdir, use_web=True)
 
-    assert "run_command" in agent.tools
-    assert "term" in agent.tools
+    if get_supported_term_tools():
+        assert "term" in agent.tools
+        assert "run_command" not in agent.tools
+    else:
+        assert "run_command" in agent.tools
     assert "download_file_tool" not in agent.tools
     assert "run_web_search" not in agent.tools
     assert "run_osti_search" not in agent.tools
