@@ -24,11 +24,6 @@ def stub_execution_tools(monkeypatch):
     """Replace external tools with lightweight stubs for deterministic testing."""
 
     @tool
-    def fake_run_command(query: str, runtime: ToolRuntime) -> str:
-        """Return a placeholder response instead of executing shell commands."""
-        return "STDOUT:\nstubbed output\nSTDERR:\n"
-
-    @tool
     def fake_run_web_search(
         prompt: str,
         query: str,
@@ -58,9 +53,6 @@ def stub_execution_tools(monkeypatch):
         """Return a deterministic OSTI search payload for testing."""
         return f"[stubbed osti search] {query}"
 
-    monkeypatch.setattr(
-        "ursa.agents.execution_agent.run_command", fake_run_command
-    )
     monkeypatch.setattr(
         "ursa.agents.execution_agent.run_web_search", fake_run_web_search
     )
@@ -100,8 +92,8 @@ def _tool_call_message_stream() -> Iterator[AIMessage]:
             content="tool-bound-response",
             tool_calls=[
                 {
-                    "name": "fake_run_command",
-                    "args": {"query": "pwd"},
+                    "name": "term",
+                    "args": {"cmd": "pwd"},
                     "id": "call-1",
                     "type": "tool_call",
                 }
@@ -251,7 +243,17 @@ async def test_execution_agent_ainvoke_returns_ai_message(
 
 
 @pytest.mark.asyncio
-async def test_execution_agent_invokes_extra_tool(chat_model, tmpdir: Path):
+@pytest.mark.parametrize(
+    "sandboxed", [False, True], ids=["term", "windows-mxc"]
+)
+async def test_execution_agent_invokes_extra_tool(
+    chat_model, tmpdir: Path, monkeypatch, sandboxed
+):
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setenv("URSA_SBX", "1" if sandboxed else "0")
+    monkeypatch.setenv("URSA_SAFETY_LEVEL", "default")
+    monkeypatch.setenv("URSA_TERM_BACKEND", "process")
+
     @tool
     def do_magic(a: int, b: int) -> float:
         """Return the hypotenuse for the provided right-triangle legs."""
@@ -272,8 +274,13 @@ async def test_execution_agent_invokes_extra_tool(chat_model, tmpdir: Path):
     result = await execution_agent.ainvoke(inputs)
 
     assert "messages" in result
-    tool_names = list(execution_agent.tools.keys())
-    assert "fake_run_command" in tool_names
+    tool_names = execution_agent.tools.keys()
+    if sandboxed:
+        assert "run_command" in tool_names
+        assert not any(name.startswith("term") for name in tool_names)
+    else:
+        assert {"term", "term_read", "term_send", "term_close"} <= tool_names
+        assert "run_command" not in tool_names
     assert "do_magic" in tool_names
     ai_messages = [
         message
@@ -322,7 +329,7 @@ def test_execution_agent_keeps_tool_calls_out_of_summary_and_recap(
     update = query_result["messages"]
     reply = update.value[-1] if isinstance(update, Overwrite) else update
     assert reply.tool_calls
-    assert reply.tool_calls[0]["name"] == "fake_run_command"
+    assert reply.tool_calls[0]["name"] == "term"
 
 
 def test_safe_codes_in_store(chat_model, tmpdir):
@@ -455,8 +462,8 @@ def test_tool_execution_resets_no_progress_review_count(chat_model, tmp_path):
                     content="",
                     tool_calls=[
                         {
-                            "name": "fake_run_command",
-                            "args": {"query": "pwd"},
+                            "name": "term",
+                            "args": {"cmd": "pwd"},
                             "id": "check",
                         }
                     ],

@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -8,7 +9,6 @@ from ursa.sandbox.base import (
     BaseSandbox,
     SandboxError,
     _disable_sbx_suggestion,
-    _run_process_group,
 )
 
 _sandbox_exec_args_template = """
@@ -44,6 +44,8 @@ class MacSandbox(BaseSandbox):
         access_network: bool = True,
         tmpdir: Path | None = None,
         timeout: int = 600000,
+        *,
+        tty: str | None = None,
     ):
         self.cwd = cwd
         self.shell = os.getenv("SHELL", "/bin/zsh")
@@ -55,6 +57,11 @@ class MacSandbox(BaseSandbox):
         self.extra_args.append(
             "(allow network*)" if self.access_network else "(deny network*)"
         )
+        if tty is not None:
+            self.extra_args.append(
+                '(allow file-ioctl file-write-data (literal "/dev/tty") '
+                f"(literal {json.dumps(tty)}))"
+            )
         self.register_extra_writable_paths(extra_writable_paths)
 
         self.args = [
@@ -101,19 +108,10 @@ class MacSandbox(BaseSandbox):
             and "Operation not permitted" in result.stderr
         )
 
-    def execute(self, cmd: str):
+    @property
+    def argv_prefix(self) -> list[str]:
         if self.sbx_path is None:
             raise SandboxError(
                 f"sandbox-exec not on path. {_disable_sbx_suggestion}"
             )
-
-        return _run_process_group(
-            [self.sbx_path, *self.args, "--", self.shell, "-c", cmd],
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            shell=False,
-            capture_output=True,
-            timeout=self.timeout,
-            cwd=self.workspace,
-        )
+        return [self.sbx_path, *self.args, "--"]

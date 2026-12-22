@@ -294,13 +294,19 @@ def test_mcp_redacts_all_secret_sources(monkeypatch, server):
 
 
 def test_invalid_literal_secret_is_not_echoed(monkeypatch, tmp_path, capsys):
+    # A host config could define the missing provider or trigger live probes.
+    monkeypatch.setattr("ursa.cli.config.system_config_paths", lambda: [])
+    monkeypatch.setattr("ursa.cli.config.user_config_paths", lambda: [])
     path = tmp_path / "config.yaml"
     path.write_text(
-        "llm_model:\n  model: openai:test\n  base_url: https://example.test/v1\n"
-        "  inference_provider: openai\n  api_key: LEAKME\n"
+        "llm_model:\n  model: openai:test\n"
+        "  inference_provider: missing-provider\n  api_key: LEAKME\n"
     )
     with pytest.raises(SystemExit, match="1"):
         main(["--config", str(path), "self", "doctor", "--json"])
     output = capsys.readouterr().out
     assert "LEAKME" not in output
-    assert json.loads(output)["status"] == "error"
+    report = json.loads(output)
+    assert report["status"] == "error"
+    assert report["checks"][0]["name"] == "Configuration"
+    assert report["checks"][0]["status"] == "error"
