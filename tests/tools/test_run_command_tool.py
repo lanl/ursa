@@ -696,6 +696,79 @@ async def test_run_command_reports_subprocess_errors(
     assert "OSError: boom" in result
 
 
+@pytest.mark.parametrize(
+    "tool_name, argument", [("term", "cmd"), ("run_command", "query")]
+)
+def test_execution_agent_runs_command_with_sync_sqlite_and_model(
+    tmp_path, monkeypatch, tool_name, argument
+):
+    """Exercise the synchronous graph, ToolRuntime injection and safety review."""
+    from langchain_core.language_models.fake_chat_models import (
+        GenericFakeChatModel,
+    )
+    from langchain_core.messages import AIMessage
+
+    from ursa.agents import ExecutionAgent
+
+    monkeypatch.setenv("URSA_TERM_BACKEND", "process")
+    if tool_name == "run_command":
+        # Exercise the fallback without requiring a Windows MXC installation.
+        monkeypatch.setattr(
+            "ursa.agents.execution_agent.get_supported_term_tools", lambda: []
+        )
+
+    safety_prompts = []
+
+    class Model(GenericFakeChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        def with_structured_output(self, schema, **kwargs):
+            def invoke(prompt, config=None):
+                if schema is SafetyAssessment:
+                    safety_prompts.append(prompt)
+                    return {"is_safe": True, "reason": "test"}
+                return {"is_complete": True, "reason": "complete"}
+
+            return SimpleNamespace(invoke=invoke)
+
+    model = Model(
+        messages=iter([
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": tool_name,
+                        "args": {argument: "echo sync-ok"},
+                        "id": "sync-command",
+                        "type": "tool_call",
+                    }
+                ],
+            ),
+            AIMessage(content="Finished."),
+            AIMessage(content="Summary."),
+        ])
+    )
+    agent = ExecutionAgent(
+        llm=model, workspace=tmp_path, safe_codes=["sync-test-program"]
+    )
+    try:
+        result = agent.invoke("Run the command.")
+    finally:
+        agent.close()
+    assert len(safety_prompts) == 1
+    assert "sync-test-program" in safety_prompts[0]
+    message = next(
+        message for message in result["messages"] if message.type == "tool"
+    )
+    assert message.name == tool_name
+    assert message.status == "success"
+    if tool_name == "term":
+        assert message.content.strip() == "sync-ok"
+    else:
+        assert message.content == "STDOUT:\nsync-ok\n\nSTDERR:\n"
+
+
 def _run(command: str, tmp_path: Path, chat_model: BaseChatModel, **kwargs):
     return invoke_with_parent_run(
         lambda config: run_command.func(
@@ -768,61 +841,3 @@ def test_fit_streams_keeps_up_to_half_the_budget_for_the_shorter_stream(
     )
 
     assert (stdout.count("A"), stderr.count("B")) == kept
-
-
-def test_execution_agent_runs_command_with_sync_sqlite_and_model(
-    tmp_path, monkeypatch
-):
-    """Exercise the synchronous graph, ToolRuntime injection and safety review."""
-    from langchain_core.language_models.fake_chat_models import (
-        GenericFakeChatModel,
-    )
-    from langchain_core.messages import AIMessage
-
-    from ursa.agents import ExecutionAgent
-
-    monkeypatch.setattr(
-        "ursa.agents.execution_agent.get_supported_term_tools", lambda: []
-    )
-    safety_prompts = []
-
-    class Model(GenericFakeChatModel):
-        def bind_tools(self, tools, **kwargs):
-            return self
-
-        def with_structured_output(self, schema, **kwargs):
-            def invoke(prompt, config=None):
-                if schema is SafetyAssessment:
-                    safety_prompts.append(prompt)
-                    return {"is_safe": True, "reason": "test"}
-                return {"is_complete": True, "reason": "complete"}
-
-            return SimpleNamespace(invoke=invoke)
-
-    model = Model(
-        messages=iter([
-            AIMessage(
-                content="",
-                tool_calls=[
-                    {
-                        "name": "run_command",
-                        "args": {"query": "echo sync-ok"},
-                        "id": "sync-command",
-                        "type": "tool_call",
-                    }
-                ],
-            ),
-            AIMessage(content="Finished."),
-            AIMessage(content="Summary."),
-        ])
-    )
-    agent = ExecutionAgent(
-        llm=model, workspace=tmp_path, safe_codes=["sync-test-program"]
-    )
-    result = agent.invoke("Run the command.")
-    assert len(safety_prompts) == 1
-    assert "sync-test-program" in safety_prompts[0]
-    message = next(
-        message for message in result["messages"] if message.type == "tool"
-    )
-    assert message.content == "STDOUT:\nsync-ok\n\nSTDERR:\n"

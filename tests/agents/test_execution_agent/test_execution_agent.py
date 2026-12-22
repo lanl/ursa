@@ -22,6 +22,9 @@ from tests.agents.utils import (
 )
 from ursa.agents import ExecutionAgent
 from ursa.agents.execution_agent import ReviewAssessment
+from ursa.tools.term_tool import (
+    get_supported_term_tools as supported_term_tools,
+)
 from ursa.util import Checkpointer
 
 
@@ -208,7 +211,26 @@ async def test_execution_agent_ainvoke_returns_ai_message(
     )
 
 
-async def test_execution_agent_invokes_extra_tool(make_agent, tmpdir: Path):
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "sandboxed", [False, True], ids=["term", "windows-mxc"]
+)
+async def test_execution_agent_invokes_extra_tool(
+    make_agent, tmpdir: Path, monkeypatch, sandboxed
+):
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setenv("URSA_SBX", "1" if sandboxed else "0")
+    monkeypatch.setenv("URSA_SAFETY_LEVEL", "default")
+    monkeypatch.setenv("URSA_TERM_BACKEND", "process")
+    monkeypatch.setattr(
+        "ursa.agents.execution_agent.get_supported_term_tools",
+        supported_term_tools,
+    )
+    if sandboxed:
+        from ursa.tools.run_command_tool import run_command
+
+        monkeypatch.setattr("ursa.tools.agent_tools.run_command", run_command)
+
     @tool
     def do_magic(a: int, b: int) -> float:
         """Return the hypotenuse for the provided right-triangle legs."""
@@ -225,8 +247,13 @@ async def test_execution_agent_invokes_extra_tool(make_agent, tmpdir: Path):
     result = await execution_agent.ainvoke(inputs)
 
     assert "messages" in result
-    tool_names = list(execution_agent.tools.keys())
-    assert "fake_run_command" in tool_names
+    tool_names = execution_agent.tools.keys()
+    if sandboxed:
+        assert "run_command" in tool_names
+        assert not any(name.startswith("term") for name in tool_names)
+    else:
+        assert {"term", "term_read", "term_send", "term_close"} <= tool_names
+        assert "run_command" not in tool_names
     assert "do_magic" in tool_names
     ai_messages = [
         message
@@ -391,8 +418,8 @@ def test_tool_execution_resets_no_progress_review_count(chat_model, tmp_path):
                     content="",
                     tool_calls=[
                         {
-                            "name": "fake_run_command",
-                            "args": {"query": "pwd"},
+                            "name": "term",
+                            "args": {"cmd": "pwd"},
                             "id": "check",
                         }
                     ],
