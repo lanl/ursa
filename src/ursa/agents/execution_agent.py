@@ -75,6 +75,7 @@ from ursa.tools.search_tools import (
     run_osti_search,
     run_web_search,
 )
+from ursa.tools.term_tool import get_supported_term_tools
 from ursa.util.structured_output import invoke_structured
 
 # Bound review/executor ping-pong without forcing tool use for text-only tasks.
@@ -227,7 +228,6 @@ class ExecutionAgent(AgentWithTools, BaseAgent[ExecutionState]):
         **kwargs,
     ):
         default_tools = [
-            run_command,
             write_code,
             edit_code,
             read_file,
@@ -238,6 +238,7 @@ class ExecutionAgent(AgentWithTools, BaseAgent[ExecutionState]):
             edit_experience,
             list_experiences,
         ]
+        default_tools.extend(get_supported_term_tools() or [run_command])
         if use_web:
             default_tools.extend([
                 run_web_search,
