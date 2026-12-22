@@ -27,7 +27,9 @@ class WindowsSandbox(BaseSandbox):
 
     @property
     def argv_prefix(self) -> list[str]:
-        return []
+        # MXC requires the entire command in its JSON configuration. An
+        # empty prefix would silently launch the terminal outside MXC.
+        raise SandboxError("Windows MXC does not support terminal sessions.")
 
     @property
     def cmd_template(self) -> str:
@@ -103,19 +105,18 @@ class WindowsSandbox(BaseSandbox):
         return config
 
     def execute(self, cmd: str):
-        with tempfile.NamedTemporaryFile(
-            mode="w+", suffix=".json", encoding="utf-8"
-        ) as file:
+        # Close the config before MXC opens it on Windows.
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "command.json"
             content = self.make_sbx_config(
                 cmd,
                 allow_network=self.access_network,
                 extra_writable_paths=self.extra_writable_paths,
                 timeout=self.timeout,
             )
-            file.write(json.dumps(content))
-            file.flush()
-            result = subprocess.run(
-                [self.sbx_path, file.name],
+            config.write_text(json.dumps(content), encoding="utf-8")
+            return subprocess.run(
+                [self.sbx_path, str(config)],
                 shell=False,
                 check=False,
                 text=True,
@@ -123,7 +124,6 @@ class WindowsSandbox(BaseSandbox):
                 errors="replace",
                 capture_output=True,
             )
-            return result
 
     def is_working(self) -> bool:
         return self.sbx_path is not None

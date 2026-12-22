@@ -89,12 +89,18 @@ class ChatAgent(MailboxMixin, AgentWithTools, BasicChatAgent):
         use_web: bool = False,
         **kwargs,
     ):
+        term_tools = get_supported_term_tools()
+        workspace_tools = build_workspace_tools(use_web)
+        if term_tools:
+            workspace_tools = [
+                tool for tool in workspace_tools if tool.name != "run_command"
+            ]
         super().__init__(
             llm=llm,
             tools=[
                 *build_agent_tools(self),
-                *build_workspace_tools(use_web),
-                *get_supported_term_tools(),
+                *workspace_tools,
+                *term_tools,
             ],
             **kwargs,
         )

@@ -222,30 +222,24 @@ def test_run_command_replaces_invalid_utf8_output(
     ]
 
 
-@pytest.mark.parametrize("safety_level", ["yolo", "none", " YOLO "])
-def test_run_command_bypasses_safety_check_when_disabled(
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("safety_level", ["yolo", "none", " YOLO ", " NonE "])
+async def test_run_command_bypasses_safety_check_when_disabled(
     monkeypatch,
     tmp_path: Path,
     chat_model: BaseChatModel,
     safety_level: str,
+    use_async: bool,
 ):
     recorded = {}
     monkeypatch.setenv("URSA_SAFETY_LEVEL", safety_level)
-    monkeypatch.setattr(
-        "ursa.tools.run_command_tool.invoke_structured",
-        lambda *args, **kwargs: pytest.fail(
-            "disabled safety must not invoke the assessment model"
-        ),
-    )
-
     store = InMemoryStore()
-    monkeypatch.setattr(
-        InMemoryStore,
-        "search",
-        lambda self, *args, **kwargs: pytest.fail(
-            "disabled safety must not inspect safety context"
-        ),
-    )
+    for method in ("invoke_structured", "ainvoke_structured"):
+        monkeypatch.setattr(
+            f"ursa.tools.run_command_tool.{method}", _unexpected_call
+        )
+    for method in ("search", "asearch"):
+        monkeypatch.setattr(InMemoryStore, method, _unexpected_call)
 
     def fake_run(*args, **kwargs):
         recorded["args"] = args
@@ -254,17 +248,21 @@ def test_run_command_bypasses_safety_check_when_disabled(
 
     monkeypatch.setattr("ursa.sandbox.base._run_process_group", fake_run)
 
-    result, recorder = invoke_with_event_recorder(
-        run_command.func,
-        "echo trusted",
-        runtime=make_runtime(
-            tmp_path,
-            llm=chat_model,
-            store=store,
-            thread_id="run-thread",
-            tool_call_id="bypassed",
-        ),
+    runtime = make_runtime(
+        tmp_path,
+        llm=chat_model,
+        store=store,
+        thread_id="run-thread",
+        tool_call_id="bypassed",
     )
+    if use_async:
+        result, recorder = await ainvoke_with_event_recorder(
+            _arun_command, "echo trusted", runtime=runtime
+        )
+    else:
+        result, recorder = invoke_with_event_recorder(
+            run_command.func, "echo trusted", runtime=runtime
+        )
 
     normalized_level = safety_level.strip().lower()
     assert result == "STDOUT:\ntrusted output\nSTDERR:\n"
@@ -415,7 +413,7 @@ async def test_explicit_safety_level_skips_the_model(
     )
     runtime = make_runtime(tmp_path, llm=chat_model)
     sync = assess_command_safety_sync("echo hi", runtime, level="NONE")
-    assert sync.is_safe and sync.reason == "User set safety level to NONE"
+    assert sync.is_safe and sync.reason == "URSA_SAFETY_LEVEL=none"
     assert await assess_command_safety("echo hi", runtime, level="NONE") == sync
 
 
@@ -772,7 +770,9 @@ def test_fit_streams_keeps_up_to_half_the_budget_for_the_shorter_stream(
     assert (stdout.count("A"), stderr.count("B")) == kept
 
 
-def test_execution_agent_runs_command_with_sync_sqlite_and_model(tmp_path):
+def test_execution_agent_runs_command_with_sync_sqlite_and_model(
+    tmp_path, monkeypatch
+):
     """Exercise the synchronous graph, ToolRuntime injection and safety review."""
     from langchain_core.language_models.fake_chat_models import (
         GenericFakeChatModel,
@@ -781,6 +781,9 @@ def test_execution_agent_runs_command_with_sync_sqlite_and_model(tmp_path):
 
     from ursa.agents import ExecutionAgent
 
+    monkeypatch.setattr(
+        "ursa.agents.execution_agent.get_supported_term_tools", lambda: []
+    )
     safety_prompts = []
 
     class Model(GenericFakeChatModel):

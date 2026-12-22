@@ -1,7 +1,8 @@
 # Sandboxing
 
-On Linux and macOS, URSA sandboxes commands launched by `run_command` and
-`term` by default. Commands can write inside the configured workspace and
+URSA sandboxes `run_command` by default on Linux, macOS, and Windows.
+Linux and macOS also support sandboxed `term` sessions. Sandboxed commands
+can write inside the configured workspace and
 temporary storage. Other filesystem locations are read-only unless explicitly
 allowed. File reads and network access remain enabled by default. Filesystem
 restrictions apply to shell commands; the network policy also controls URSA's
@@ -13,8 +14,13 @@ built-in web/search and download tools.
   ensure `bwrap` is on your `PATH`. If you use [`pixi`][1], run
   `pixi global install bubblewrap`. Your system must allow user namespaces.
 - **macOS:** Ensure `sandbox-exec` is available on your `PATH`.
+- **Windows:** URSA uses Microsoft MXC for individual commands. If
+  `wxc-exec.exe` is missing, URSA attempts to install it on first use.
+  MXC does not support URSA's interactive terminal sessions. While sandboxing
+  is enabled, agents omit terminal tools and ChatAgent offers `run_command`
+  for individual commands.
 
-To enable sandboxing on Linux and macOS, leave `URSA_SBX` unset or set it to `1`.
+To enable sandboxing, leave `URSA_SBX` unset or set it to `1`.
 
 ## Customize access
 
@@ -28,11 +34,11 @@ sandboxed commands:
 URSA_NETWORK_ACCESS=0 ursa
 ```
 
-`URSA_ACCESS_NETWORK=0` is accepted as a compatibility alias for
-`URSA_NETWORK_ACCESS=0`. Shell command network isolation requires `URSA_SBX=1`;
-URSA exits with a concise error rather than claiming protection when the sandbox
-is disabled. On Windows, no command sandbox is currently implemented, so either
-network-policy variable set to `0` is rejected with platform-specific guidance.
+`URSA_ACCESS_NETWORK=0` limits network access for sandboxed shell commands;
+`URSA_NETWORK_ACCESS=0` also disables URSA's built-in web/search and download
+tools. This global policy requires an enabled command sandbox (`URSA_SBX=1`);
+URSA raises an error rather than claiming network isolation when sandboxing is
+disabled.
 `URSA_SAFETY_LEVEL=yolo` is also incompatible because it disables the sandbox;
 use `none` to skip model safety checks while retaining sandbox isolation.
 
@@ -43,8 +49,9 @@ shared output folder:
 URSA_EXTRA_WRITABLE_PATHS="$HOME/.cache/uv:$HOME/ursa-output" ursa
 ```
 
-Separate paths with `:` on Linux and macOS. Paths are resolved and `~` is
-expanded; nonexistent paths are ignored. Create directories before launching.
+Separate paths with `:` on Linux and macOS or `;` on Windows. Paths are resolved
+and `~` is expanded; nonexistent paths are ignored. Create directories before
+launching.
 
 ## Safety checks and troubleshooting
 
@@ -57,10 +64,10 @@ URSA_SAFETY_LEVEL=none URSA_SBX=1 ursa
 
 `URSA_SAFETY_LEVEL=yolo` disables both safety checks and sandboxing.
 
-If the backend is missing or cannot start, shell command execution raises an
-error instead of silently running without a sandbox. Check `PATH` and, on Linux,
-whether user namespaces are allowed; some HPC systems disable them. Windows
-sandboxing is not implemented.
+If the backend is missing or cannot start, command execution raises an error
+instead of silently running without a sandbox. Check `PATH` and, on Linux,
+whether user namespaces are allowed; some HPC systems disable them. On Windows,
+URSA attempts to install `wxc-exec.exe` on first use.
 
 To explicitly run commands without sandboxing, including on unsupported systems:
 

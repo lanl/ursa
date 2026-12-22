@@ -28,6 +28,9 @@ from ursa.util import Checkpointer
 @pytest.fixture(autouse=True)
 def stub_execution_tools(monkeypatch):
     """Replace external tools with lightweight stubs for deterministic testing."""
+    monkeypatch.setattr(
+        "ursa.agents.execution_agent.get_supported_term_tools", lambda: []
+    )
 
     @tool
     def fake_run_command(query: str, runtime: ToolRuntime) -> str:

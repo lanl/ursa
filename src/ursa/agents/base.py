@@ -80,6 +80,7 @@ from ursa.observability.timing import (
     Telemetry,  # for timing / telemetry / metrics
 )
 from ursa.sandbox import network_access_enabled
+from ursa.sandbox.base import terminal_sessions_supported
 from ursa.security import (
     DEFAULT_GROUP_NAME,
     enforce_model_group_policy,
@@ -2049,6 +2050,16 @@ class AgentWithTools:
                 name: tool
                 for name, tool in mapping.items()
                 if name not in _NETWORK_TOOL_NAMES
+            }
+
+        if not terminal_sessions_supported():
+            # Cover explicitly supplied built-ins, including later add_tool calls.
+            from ursa.tools.term_tool import TERM_TOOLS
+
+            mapping = {
+                name: tool
+                for name, tool in mapping.items()
+                if not any(tool is terminal for terminal in TERM_TOOLS)
             }
 
         self._tools = mapping

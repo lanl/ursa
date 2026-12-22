@@ -59,6 +59,7 @@ from ursa.prompt_library.execution_prompts import (
     recap_prompt,
 )
 from ursa.tools.agent_tools import build_workspace_tools
+from ursa.tools.term_tool import get_supported_term_tools
 from ursa.util.structured_output import invoke_structured
 
 # Bound review/executor ping-pong without forcing tool use for text-only tasks.
@@ -165,6 +166,12 @@ class ExecutionAgent(MailboxMixin, AgentWithTools, BaseAgent[ExecutionState]):
         **kwargs,
     ):
         default_tools = build_workspace_tools(use_web)
+        term_tools = get_supported_term_tools()
+        if term_tools:
+            default_tools = [
+                tool for tool in default_tools if tool.name != "run_command"
+            ]
+            default_tools.extend(term_tools)
         if extra_tools:
             default_tools.extend(extra_tools)
 

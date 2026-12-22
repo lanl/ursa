@@ -11,6 +11,8 @@ import threading
 from pathlib import Path
 from typing import Any, Coroutine, TypeVar
 
+from ursa.sandbox.base import terminal_sessions_supported
+
 from .base import TERM_MAX_SESSIONS, TerminalRead, TermSession
 from .keys import TerminalKey
 from .process import ProcessTerm
@@ -23,6 +25,8 @@ def _backend_name() -> str:
 
 
 def _backend() -> type[TermSession]:
+    if not terminal_sessions_supported():
+        raise RuntimeError("Windows MXC does not support terminal sessions.")
     name = _backend_name()
     if name not in {"auto", "ghostty", "process"}:
         raise ValueError(

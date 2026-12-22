@@ -29,6 +29,23 @@ def network_access_enabled() -> bool:
     return os.getenv("URSA_NETWORK_ACCESS", "1") == "1"
 
 
+def command_safety_level(level: str | None = None) -> str:
+    if level is None:
+        level = os.getenv("URSA_SAFETY_LEVEL", "default")
+    return level.strip().lower()
+
+
+def sandbox_enabled() -> bool:
+    return (
+        os.getenv("URSA_SBX", "1") == "1" and command_safety_level() != "yolo"
+    )
+
+
+def terminal_sessions_supported() -> bool:
+    """Windows MXC can run individual commands but cannot host a session."""
+    return platform.system() != "Windows" or not sandbox_enabled()
+
+
 def validate_network_sandbox_configuration() -> None:
     """Reject no-network settings that cannot provide command isolation."""
     if network_access_enabled():
@@ -41,7 +58,7 @@ def validate_network_sandbox_configuration() -> None:
             "unset URSA_NETWORK_ACCESS if network "
             "isolation is not wanted."
         )
-    if os.getenv("URSA_SAFETY_LEVEL", "").strip().lower() == "yolo":
+    if command_safety_level() == "yolo":
         raise RuntimeError(
             f"{policy} is incompatible with URSA_SAFETY_LEVEL=yolo because "
             "yolo disables the command sandbox. Use URSA_SAFETY_LEVEL=none "
@@ -85,10 +102,7 @@ class BaseSandbox(ABC):
 
         validate_network_sandbox_configuration()
         workspace = Path(cwd)
-        if (
-            os.getenv("URSA_SBX", "1") != "1"
-            or os.getenv("URSA_SAFETY_LEVEL", "").strip().lower() == "yolo"
-        ):
+        if not sandbox_enabled():
             return NoSandbox(workspace, timeout)
         host = platform.system()
         backend = {
