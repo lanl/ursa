@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from ursa.agents.base import AgentContext
 from ursa.prompt_library.safety_prompts import get_safety_prompt
 from ursa.sandbox import BaseSandbox
+from ursa.sandbox.base import command_safety_level
 from ursa.util.events import ToolEvents
 from ursa.util.rendering import event_artifact
 from ursa.util.structured_output import ainvoke_structured, invoke_structured
@@ -24,13 +25,17 @@ class SafetyAssessment(BaseModel):
     reason: str = Field(description="Brief reason for the safety decision.")
 
 
+class _BypassedAssessment(SafetyAssessment):
+    """Mark a local bypass without adding a field to the model's schema."""
+
+
 _SAFETY_NAMESPACES = (("workspace", "file_edit"), ("workspace", "safe_codes"))
 
 
 def _bypass_assessment(level: str) -> SafetyAssessment | None:
-    if level.lower() in {"yolo", "none"}:
-        return SafetyAssessment(
-            is_safe=True, reason=f"User set safety level to {level}"
+    if level in {"yolo", "none"}:
+        return _BypassedAssessment(
+            is_safe=True, reason=f"URSA_SAFETY_LEVEL={level}"
         )
     return None
 
@@ -60,8 +65,7 @@ def assess_command_safety_sync(
     query: str, runtime: ToolRuntime[AgentContext], *, level: str | None = None
 ) -> SafetyAssessment:
     """Assess a command using the synchronous store and model of a sync graph."""
-    if level is None:
-        level = os.getenv("URSA_SAFETY_LEVEL", "default")
+    level = command_safety_level(level)
     if decision := _bypass_assessment(level):
         return decision
     store = runtime.store
@@ -77,8 +81,7 @@ async def assess_command_safety(
     query: str, runtime: ToolRuntime[AgentContext], *, level: str | None = None
 ) -> SafetyAssessment:
     """Assess a command using the active asynchronous store and model."""
-    if level is None:
-        level = os.getenv("URSA_SAFETY_LEVEL", "default")
+    level = command_safety_level(level)
     if decision := _bypass_assessment(level):
         return decision
     store = runtime.store
@@ -161,7 +164,9 @@ def _execute_command(
         )
         return tool_response
     events.emit(
-        "Command passed safety check",
+        "Command safety check bypassed"
+        if isinstance(safety_result, _BypassedAssessment)
+        else "Command passed safety check",
         stage="safety_check",
         query=query,
         safe=True,

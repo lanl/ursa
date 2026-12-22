@@ -14,6 +14,7 @@ from pydantic import Field
 
 from ursa.agents.base import AgentContext
 from ursa.sandbox import SandboxError
+from ursa.sandbox.base import terminal_sessions_supported
 from ursa.tools.run_command_tool import (
     SafetyAssessment,
     assess_command_safety,
@@ -237,6 +238,8 @@ TERM_TOOLS = [*_SESSION_TOOLS, *_SCREEN_TOOLS]
 
 def get_supported_term_tools() -> list[BaseTool]:
     """Return the tools supported by the selected terminal backend."""
+    if not terminal_sessions_supported():
+        return []
     return list(
         TERM_TOOLS if term_manager.supports_screen() else _SESSION_TOOLS
     )

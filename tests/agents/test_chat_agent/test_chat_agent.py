@@ -7,13 +7,15 @@ from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 
 from ursa.agents.chat_agent import ChatAgent
-from ursa.tools import download_file_tool
+from ursa.tools import download_file_tool, get_supported_term_tools, run_command
+from ursa.tools.term_tool import TERM_TOOLS
 
 
 def test_network_policy_removes_builtin_network_tools(
     monkeypatch, chat_model, tmpdir
 ):
     monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
+    monkeypatch.setattr("platform.system", lambda: "Linux")
 
     agent = ChatAgent(llm=chat_model, workspace=tmpdir, use_web=True)
 
@@ -59,6 +61,7 @@ class _TermCallingModel(GenericFakeChatModel):
 def test_chat_agent_registers_supported_terminal_tools(
     monkeypatch, tmp_path, screen
 ):
+    monkeypatch.setenv("URSA_SBX", "0")
     monkeypatch.setattr(
         "ursa.tools.term_tool.term_manager.supports_screen", lambda: screen
     )
@@ -69,6 +72,44 @@ def test_chat_agent_registers_supported_terminal_tools(
     if screen:
         expected.update(["term_click", "term_scroll", "term_resize"])
     assert {name for name in agent.tools if name.startswith("term")} == expected
+    assert "run_command" not in agent.tools
+
+
+@pytest.mark.parametrize(
+    "enabled, level, sandboxed",
+    [
+        (None, "default", True),
+        ("1", " None ", True),
+        ("0", "default", False),
+        ("1", " YOLO ", False),
+    ],
+)
+def test_windows_chat_command_tools(
+    monkeypatch, tmp_path, chat_model, enabled, level, sandboxed
+):
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setenv("URSA_TERM_BACKEND", "process")
+    monkeypatch.setenv("URSA_SAFETY_LEVEL", level)
+    if enabled is None:
+        monkeypatch.delenv("URSA_SBX", raising=False)
+    else:
+        monkeypatch.setenv("URSA_SBX", enabled)
+
+    agent = ChatAgent(llm=chat_model, workspace=tmp_path)
+    if sandboxed:
+        assert get_supported_term_tools() == []
+        assert agent.tools["run_command"] is run_command
+        assert not any(tool.name in agent.tools for tool in TERM_TOOLS)
+        agent.add_tool(TERM_TOOLS)
+        assert not any(tool.name in agent.tools for tool in TERM_TOOLS)
+    else:
+        assert "run_command" not in agent.tools
+        assert {
+            "term",
+            "term_read",
+            "term_send",
+            "term_close",
+        } <= agent.tools.keys()
 
 
 async def test_chat_agent_dispatches_and_reads_detached_terminal(

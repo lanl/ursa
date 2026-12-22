@@ -18,6 +18,16 @@ async def cleanup(monkeypatch):
     await manager.close_all()
 
 
+async def test_windows_mxc_has_no_terminal_backend(monkeypatch, tmp_path):
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setenv("URSA_SBX", "1")
+    monkeypatch.setenv("URSA_SAFETY_LEVEL", "none")
+    assert "Unavailable" in manager.backend_status()
+    with pytest.raises(RuntimeError, match="Windows MXC"):
+        await manager.create("echo hello", cwd=tmp_path)
+    assert not manager.ids()
+
+
 def test_backend_selection_and_errors(monkeypatch):
     assert not manager.supports_screen()
     assert "forced" in manager.backend_status()

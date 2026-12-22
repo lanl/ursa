@@ -14,6 +14,7 @@ from langgraph.store.memory import InMemoryStore
 from tests.tools.utils import (
     ainvoke_with_event_recorder,
     ainvoke_with_parent_run,
+    invoke_with_event_recorder,
     invoke_with_parent_run,
     make_runtime,
 )
@@ -48,7 +49,6 @@ def fixed_monotonic_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_no_network_policy_rejects_disabled_sandbox(monkeypatch):
-    monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Linux")
     monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
     monkeypatch.setenv("URSA_SBX", "0")
 
@@ -56,18 +56,7 @@ def test_no_network_policy_rejects_disabled_sandbox(monkeypatch):
         validate_network_sandbox_configuration()
 
 
-def test_no_network_policy_has_specific_windows_error(monkeypatch):
-    monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
-    monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Windows")
-
-    with pytest.raises(
-        RuntimeError, match="does not currently implement a Windows sandbox"
-    ):
-        validate_network_sandbox_configuration()
-
-
 def test_no_network_policy_rejects_yolo(monkeypatch):
-    monkeypatch.setattr("ursa.sandbox.base.platform.system", lambda: "Linux")
     monkeypatch.setenv("URSA_NETWORK_ACCESS", "0")
     monkeypatch.setenv("URSA_SBX", "1")
     monkeypatch.setenv("URSA_SAFETY_LEVEL", "yolo")
@@ -149,6 +138,8 @@ async def test_run_command_invokes_subprocess_in_workspace(
     assert recorded["kwargs"]["shell"] is True
     assert recorded["kwargs"]["timeout"] == expected
     assert recorded["thread"] != caller_thread
+    assert recorded["kwargs"]["encoding"] == "utf-8"
+    assert recorded["kwargs"]["errors"] == "replace"
     assert events[0] == (
         "ursa_agent_progress",
         {
@@ -196,6 +187,98 @@ async def test_run_command_invokes_subprocess_in_workspace(
         }
     ]
     assert isinstance(payload["elapsed_ms"], float)
+
+
+def test_run_command_replaces_invalid_utf8_output(
+    monkeypatch, tmp_path: Path, chat_model: BaseChatModel
+):
+    monkeypatch.setenv("URSA_SAFETY_LEVEL", "yolo")
+    emit_invalid_utf8 = tmp_path / "emit_invalid_utf8.py"
+    emit_invalid_utf8.write_text(
+        "import sys\n"
+        "sys.stdout.buffer.write(bytes([183]))\n"
+        "sys.stderr.buffer.write(bytes([183]))\n"
+    )
+
+    result, recorder = invoke_with_event_recorder(
+        run_command.func,
+        subprocess.list2cmdline([sys.executable, str(emit_invalid_utf8)]),
+        runtime=make_runtime(
+            tmp_path,
+            llm=chat_model,
+            tool_call_id="invalid-utf8",
+            thread_id="run-thread",
+        ),
+    )
+
+    assert result == "STDOUT:\n�\nSTDERR:\n�"
+    completed = recorder.events[-1][1]
+    assert completed["phase"] == "end"
+    assert completed["returncode"] == 0
+    assert [artifact["content"] for artifact in completed["artifacts"]] == [
+        "�",
+        "�",
+    ]
+
+
+@pytest.mark.parametrize("use_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("safety_level", ["yolo", "none", " YOLO ", " NonE "])
+async def test_run_command_bypasses_safety_check_when_disabled(
+    monkeypatch,
+    tmp_path: Path,
+    chat_model: BaseChatModel,
+    safety_level: str,
+    use_async: bool,
+):
+    recorded = {}
+    monkeypatch.setenv("URSA_SAFETY_LEVEL", safety_level)
+    store = InMemoryStore()
+    for method in ("invoke_structured", "ainvoke_structured"):
+        monkeypatch.setattr(
+            f"ursa.tools.run_command_tool.{method}", _unexpected_call
+        )
+    for method in ("search", "asearch"):
+        monkeypatch.setattr(InMemoryStore, method, _unexpected_call)
+
+    def fake_run(*args, **kwargs):
+        recorded["args"] = args
+        recorded["kwargs"] = kwargs
+        return SimpleNamespace(stdout="trusted output", stderr="", returncode=0)
+
+    monkeypatch.setattr("ursa.sandbox.base._run_process_group", fake_run)
+
+    runtime = make_runtime(
+        tmp_path,
+        llm=chat_model,
+        store=store,
+        thread_id="run-thread",
+        tool_call_id="bypassed",
+    )
+    if use_async:
+        result, recorder = await ainvoke_with_event_recorder(
+            _arun_command, "echo trusted", runtime=runtime
+        )
+    else:
+        result, recorder = invoke_with_event_recorder(
+            run_command.func, "echo trusted", runtime=runtime
+        )
+
+    normalized_level = safety_level.strip().lower()
+    assert result == "STDOUT:\ntrusted output\nSTDERR:\n"
+    assert recorded["args"] == ("echo trusted",)
+    assert recorder.events[0] == (
+        "ursa_agent_progress",
+        {
+            "tool": "run_command",
+            "tool_call_id": "bypassed",
+            "stage": "safety_check",
+            "message": "Command safety check bypassed",
+            "monotonic_timestamp_ns": FIXED_MONOTONIC_TIMESTAMP_NS,
+            "query": "echo trusted",
+            "safe": True,
+            "reason": f"URSA_SAFETY_LEVEL={normalized_level}",
+        },
+    )
 
 
 async def test_run_command_truncates_output(
@@ -329,7 +412,7 @@ async def test_explicit_safety_level_skips_the_model(
     )
     runtime = make_runtime(tmp_path, llm=chat_model)
     sync = assess_command_safety_sync("echo hi", runtime, level="NONE")
-    assert sync.is_safe and sync.reason == "User set safety level to NONE"
+    assert sync.is_safe and sync.reason == "URSA_SAFETY_LEVEL=none"
     assert await assess_command_safety("echo hi", runtime, level="NONE") == sync
 
 

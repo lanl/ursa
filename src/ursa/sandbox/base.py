@@ -29,18 +29,28 @@ def network_access_enabled() -> bool:
     return os.getenv("URSA_NETWORK_ACCESS", "1") == "1"
 
 
+def command_safety_level(level: str | None = None) -> str:
+    if level is None:
+        level = os.getenv("URSA_SAFETY_LEVEL", "default")
+    return level.strip().lower()
+
+
+def sandbox_enabled() -> bool:
+    return (
+        os.getenv("URSA_SBX", "1") == "1" and command_safety_level() != "yolo"
+    )
+
+
+def terminal_sessions_supported() -> bool:
+    """Windows MXC can run individual commands but cannot host a session."""
+    return platform.system() != "Windows" or not sandbox_enabled()
+
+
 def validate_network_sandbox_configuration() -> None:
     """Reject no-network settings that cannot provide command isolation."""
     if network_access_enabled():
         return
     policy = "URSA_NETWORK_ACCESS=0"
-    if platform.system() == "Windows":
-        raise RuntimeError(
-            f"{policy} cannot provide command network protection on Windows "
-            "because URSA does not currently implement a Windows sandbox. "
-            "Unset the network policy variables or run URSA on Linux/macOS "
-            "with URSA_SBX=1."
-        )
     if os.getenv("URSA_SBX", "1") != "1":
         raise RuntimeError(
             f"{policy} is incompatible with URSA_SBX=0 because command "
@@ -48,7 +58,7 @@ def validate_network_sandbox_configuration() -> None:
             "unset URSA_NETWORK_ACCESS if network "
             "isolation is not wanted."
         )
-    if os.getenv("URSA_SAFETY_LEVEL", "").strip().lower() == "yolo":
+    if command_safety_level() == "yolo":
         raise RuntimeError(
             f"{policy} is incompatible with URSA_SAFETY_LEVEL=yolo because "
             "yolo disables the command sandbox. Use URSA_SAFETY_LEVEL=none "
@@ -88,16 +98,18 @@ class BaseSandbox(ABC):
         """Select the host backend and verify it can enforce its policy."""
         from ursa.sandbox.linux import LinuxBwrapSandbox
         from ursa.sandbox.mac import MacSandbox
+        from ursa.sandbox.win import WindowsSandbox
 
         validate_network_sandbox_configuration()
         workspace = Path(cwd)
-        if (
-            os.getenv("URSA_SBX", "1") != "1"
-            or os.getenv("URSA_SAFETY_LEVEL", "").lower() == "yolo"
-        ):
+        if not sandbox_enabled():
             return NoSandbox(workspace, timeout)
         host = platform.system()
-        backend = {"Darwin": MacSandbox, "Linux": LinuxBwrapSandbox}.get(host)
+        backend = {
+            "Darwin": MacSandbox,
+            "Linux": LinuxBwrapSandbox,
+            "Windows": WindowsSandbox,
+        }.get(host)
         if backend is None:
             raise SandboxError(
                 f"Unsupported platform {host} for sandboxing. {_disable_sbx_suggestion}"
@@ -108,7 +120,7 @@ class BaseSandbox(ABC):
             access_network=network_access_enabled()
             and os.getenv("URSA_ACCESS_NETWORK", "1") == "1",
             extra_writable_paths=parse_extra_writable_paths(),
-            tty=tty,
+            **({} if host == "Windows" else {"tty": tty}),
         )
         if not sandbox.is_working():
             raise SandboxError(

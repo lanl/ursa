@@ -15,6 +15,7 @@ from ursa.tools import (
     list_experiences,
     read_experience,
     read_file,
+    run_command,
     write_code,
     write_experience,
 )
@@ -117,7 +118,7 @@ class ChatAgent(AgentWithTools, BasicChatAgent):
             read_experience,
             edit_experience,
         ]
-        default_tools.extend(get_supported_term_tools())
+        default_tools.extend(get_supported_term_tools() or [run_command])
         if use_web:
             from ursa.tools.search_tools import (
                 run_arxiv_search,

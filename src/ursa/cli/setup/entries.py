@@ -475,7 +475,8 @@ class EntryDraftEditor(Vertical):
             self._help("url", "Server URL"),
             Input(value=self._values.get("url", ""), id=f"{self.prefix}-url"),
             ApiKeyEntry(f"{self.prefix}-token", "MCP server"),
-            classes="mcp-remote-fields" if kind != "stdio" else "hidden",
+            classes="mcp-remote-fields"
+            + (" hidden" if kind == "stdio" else ""),
         )
         yield Vertical(
             self._help("command", "Command"),

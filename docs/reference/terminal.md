@@ -1,6 +1,7 @@
 # Terminal tools
 
-ChatAgent runs `term(cmd)` in the workspace. A short command returns its output.
+On supported platforms, ChatAgent runs `term(cmd)` in the workspace.
+A short command returns its output.
 A slow command or large result returns a `term_id`. The session keeps running
 or retains the finished output until you call `term_close`.
 
@@ -40,8 +41,14 @@ Reads return `text`, `reason` (`read`, `matched`, `exited`, or `timeout`), and
 URSA uses Ghostty when available on macOS and Linux, and a process with
 stdin/stdout pipes elsewhere. Set `URSA_TERM_BACKEND` to `auto` (default),
 `ghostty`, or `process` before launch. Check the active backend with `/status`.
-Windows requires `URSA_SBX=0` to run commands because it lacks a sandbox.
 For a source installation without Ghostty, run `uv sync --no-install-package pyghostty`.
+
+On Windows, the MXC sandbox supports individual commands only. With sandboxing
+enabled (the default), `get_supported_term_tools()` returns an empty list and
+ChatAgent uses `run_command`. Setting `URSA_SAFETY_LEVEL=none` keeps MXC enabled.
+Windows terminal tools are available through the process backend only when
+sandboxing is disabled. This removes filesystem and network isolation and is
+incompatible with `URSA_NETWORK_ACCESS=0`. See [sandbox settings](../sandbox.md).
 
 Ghostty supports full-screen programs and three additional tools.
 
