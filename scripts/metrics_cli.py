@@ -498,7 +498,7 @@ def run_all_recursive_with_super(
     print(f"  ✓ SUPER tokens-rate-> {super_rate}")
 
     # --- SUPER by-LLM breakdowns ---
-    totals_by_model, llm_secs_by_model, window_super, ctx_super = (
+    totals_by_model, llm_secs_by_model, _, ctx_super = (
         aggregate_super_tokens_by_model(thread_dirs)
     )
 
@@ -515,7 +515,7 @@ def run_all_recursive_with_super(
     plot_token_rates_by_model(
         totals_by_model,
         llm_secs_by_model,
-        window_super,
+        sum_win_sec,
         super_rate_models,
         title="Tokens per second — by model",
         context=ctx_super,
