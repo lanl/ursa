@@ -1715,6 +1715,29 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/terminal/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    Terminal tools
+    
+  </span>
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../reference/logging_events/" class="md-nav__link">
         
   
@@ -1815,10 +1838,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9_8" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9_9" >
         
           
-          <label class="md-nav__link" for="__nav_9_8" id="__nav_9_8_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_9_9" id="__nav_9_9_label" tabindex="0">
             
   
   
@@ -1831,8 +1854,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_9_8_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_9_8">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_9_9_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9_9">
             <span class="md-nav__icon md-icon"></span>
             Tutorials and examples
           </label>
@@ -1907,10 +1930,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9_9" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9_10" >
         
           
-          <label class="md-nav__link" for="__nav_9_9" id="__nav_9_9_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_9_10" id="__nav_9_10_label" tabindex="0">
             
   
   
@@ -1923,8 +1946,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_9_9_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_9_9">
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_9_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_9_10">
             <span class="md-nav__icon md-icon"></span>
             API Reference
           </label>
@@ -2198,20 +2221,24 @@
 
 
 <h1 id="sandboxing">Sandboxing<a class="headerlink" href="#sandboxing" title="Permanent link">&para;</a></h1>
-<p>URSA now sandboxes commands executed through <code>run_command</code> by default on Linux
-and macOS. Commands can write inside the configured workspace and temporary
-storage; other filesystem locations are read-only unless explicitly allowed.
-File reads and network access remain enabled by default. Filesystem sandbox
-restrictions apply to <code>run_command</code>; the network policy also controls URSA's
-built-in web/search and download tools.</p>
+<p>URSA sandboxes <code>run_command</code> by default on Linux, macOS, and Windows.
+Linux and macOS also support sandboxed <code>term</code> sessions. Sandboxed commands
+can write inside the configured workspace and
+temporary storage. Other filesystem locations are read-only unless explicitly
+allowed. File reads and network access are enabled by default.</p>
 <h2 id="start-with-sandboxing-enabled">Start with sandboxing enabled<a class="headerlink" href="#start-with-sandboxing-enabled" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Linux:</strong> Install <a href="https://github.com/containers/bubblewrap">Bubblewrap</a> and
   ensure <code>bwrap</code> is on your <code>PATH</code>. If you use <a href="https://pixi.prefix.dev"><code>pixi</code></a>, run
   <code>pixi global install bubblewrap</code>. Your system must allow user namespaces.</li>
 <li><strong>macOS:</strong> Ensure <code>sandbox-exec</code> is available on your <code>PATH</code>.</li>
+<li><strong>Windows:</strong> URSA uses Microsoft MXC for individual commands. If
+  <code>wxc-exec.exe</code> is missing, URSA attempts to install it on first use.
+  MXC does not yet support URSA's interactive sessions. While sandboxing
+  is enabled, agents omit all terminal tools and ChatAgent offers
+  <code>run_command</code> for individual commands.</li>
 </ul>
-<p>To enable sandboxing on Linux and macOS, leave <code>URSA_SBX</code> unset or set it to <code>1</code>.</p>
+<p>To enable sandboxing, leave <code>URSA_SBX</code> unset or set it to <code>1</code>.</p>
 <h2 id="customize-access">Customize access<a class="headerlink" href="#customize-access" title="Permanent link">&para;</a></h2>
 <p>Set environment variables before launching URSA. The following examples use a
 POSIX shell on Linux or macOS.</p>
@@ -2219,18 +2246,15 @@ POSIX shell on Linux or macOS.</p>
 sandboxed commands:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a><span class="nv">URSA_NETWORK_ACCESS</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>ursa
 </code></pre></div>
-<p><code>URSA_NETWORK_ACCESS=0</code> remains supported as a compatibility alias. Command
-network isolation requires <code>URSA_SBX=1</code>; URSA exits with a concise error rather
-than claiming protection when the sandbox is disabled. On Windows, no command
-sandbox is currently implemented, so either network-policy variable set to <code>0</code>
-is rejected with platform-specific guidance. <code>URSA_SAFETY_LEVEL=yolo</code> is also
-incompatible because it disables the sandbox; use <code>none</code> to skip model safety
-checks while retaining sandbox isolation.</p>
+<p>This policy requires an enabled sandbox (<code>URSA_SBX=1</code>). To skip model safety
+checks while keeping network isolation, use <code>URSA_SAFETY_LEVEL=none</code>.
+The older <code>URSA_ACCESS_NETWORK=0</code> setting limits network access for sandboxed
+commands only.</p>
 <p>Allow writes to additional existing directories, such as a package cache or
 shared output folder:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a><span class="nv">URSA_EXTRA_WRITABLE_PATHS</span><span class="o">=</span><span class="s2">&quot;</span><span class="nv">$HOME</span><span class="s2">/.cache/uv:</span><span class="nv">$HOME</span><span class="s2">/ursa-output&quot;</span><span class="w"> </span>ursa
 </code></pre></div>
-<p>Separate paths with <code>:</code> on Linux and macOS. Paths are resolved and <code>~</code> is
+<p>Separate paths with <code>:</code> on Linux and macOS or <code>;</code> on Windows. Paths are resolved and <code>~</code> is
 expanded; nonexistent paths are ignored. Create directories before launching.</p>
 <h2 id="safety-checks-and-troubleshooting">Safety checks and troubleshooting<a class="headerlink" href="#safety-checks-and-troubleshooting" title="Permanent link">&para;</a></h2>
 <p>Model-based command safety checks remain enabled independently of the sandbox.
@@ -2240,8 +2264,7 @@ To skip those checks while keeping sandboxing enabled:</p>
 <p><code>URSA_SAFETY_LEVEL=yolo</code> disables both safety checks and sandboxing.</p>
 <p>If the backend is missing or cannot start, command execution raises an error
 instead of silently running without a sandbox. Check <code>PATH</code> and, on Linux,
-whether user namespaces are allowed; some HPC systems disable them. Windows
-sandboxing is not implemented.</p>
+whether user namespaces are allowed. Some HPC systems disable them.</p>
 <p>To explicitly run commands without sandboxing, including on unsupported systems:</p>
 <div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="nv">URSA_SBX</span><span class="o">=</span><span class="m">0</span><span class="w"> </span>ursa
 </code></pre></div>
