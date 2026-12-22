@@ -695,7 +695,12 @@ async def test_run_command_reports_subprocess_errors(
     assert "OSError: boom" in result
 
 
-def test_execution_agent_runs_command_with_sync_sqlite_and_model(tmp_path):
+@pytest.mark.parametrize(
+    "tool_name, argument", [("term", "cmd"), ("run_command", "query")]
+)
+def test_execution_agent_runs_command_with_sync_sqlite_and_model(
+    tmp_path, monkeypatch, tool_name, argument
+):
     """Exercise the synchronous graph, ToolRuntime injection and safety review."""
     from langchain_core.language_models.fake_chat_models import (
         GenericFakeChatModel,
@@ -703,6 +708,13 @@ def test_execution_agent_runs_command_with_sync_sqlite_and_model(tmp_path):
     from langchain_core.messages import AIMessage
 
     from ursa.agents import ExecutionAgent
+
+    monkeypatch.setenv("URSA_TERM_BACKEND", "process")
+    if tool_name == "run_command":
+        # Exercise the fallback without requiring a Windows MXC installation.
+        monkeypatch.setattr(
+            "ursa.agents.execution_agent.get_supported_term_tools", lambda: []
+        )
 
     safety_prompts = []
 
@@ -725,8 +737,8 @@ def test_execution_agent_runs_command_with_sync_sqlite_and_model(tmp_path):
                 content="",
                 tool_calls=[
                     {
-                        "name": "run_command",
-                        "args": {"query": "echo sync-ok"},
+                        "name": tool_name,
+                        "args": {argument: "echo sync-ok"},
                         "id": "sync-command",
                         "type": "tool_call",
                     }
@@ -739,13 +751,21 @@ def test_execution_agent_runs_command_with_sync_sqlite_and_model(tmp_path):
     agent = ExecutionAgent(
         llm=model, workspace=tmp_path, safe_codes=["sync-test-program"]
     )
-    result = agent.invoke("Run the command.")
+    try:
+        result = agent.invoke("Run the command.")
+    finally:
+        agent.close()
     assert len(safety_prompts) == 1
     assert "sync-test-program" in safety_prompts[0]
     message = next(
         message for message in result["messages"] if message.type == "tool"
     )
-    assert message.content == "STDOUT:\nsync-ok\n\nSTDERR:\n"
+    assert message.name == tool_name
+    assert message.status == "success"
+    if tool_name == "term":
+        assert message.content.strip() == "sync-ok"
+    else:
+        assert message.content == "STDOUT:\nsync-ok\n\nSTDERR:\n"
 
 
 def _run(command: str, tmp_path: Path, chat_model: BaseChatModel, **kwargs):
