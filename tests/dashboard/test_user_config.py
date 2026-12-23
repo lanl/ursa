@@ -12,8 +12,11 @@ from ursa_dashboard.credentials import (
     CredentialConfigurationError,
     CredentialStoreError,
     MemoryCredentialStore,
+    credential_id,
     resolve_api_key,
+    store_api_key,
 )
+from ursa_dashboard.settings import GlobalSettings, LLMSettings, SettingsStore
 from ursa_dashboard.user_config import STARTER_CONFIG
 
 
@@ -42,6 +45,173 @@ def config_client(tmp_path, monkeypatch):
         create_app(credential_store=MemoryCredentialStore())
     ) as client:
         yield client, config_path, secrets
+
+
+def test_first_run_uses_legacy_dashboard_settings_as_starter(
+    tmp_path, monkeypatch
+):
+    config_path = tmp_path / "user" / "config.yaml"
+    dashboard_root = tmp_path / "dashboard"
+    monkeypatch.setattr("ursa.security.URSA_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setenv("URSA_DASHBOARD_WORKSPACE_ROOT", str(dashboard_root))
+    monkeypatch.delenv("URSA_DASHBOARD_CONFIG", raising=False)
+    monkeypatch.setattr(
+        "ursa_dashboard.settings.user_config_paths", lambda: [config_path]
+    )
+    monkeypatch.setattr(
+        "ursa_dashboard.user_config.user_config_paths", lambda: [config_path]
+    )
+    SettingsStore(dashboard_root).save(
+        GlobalSettings(
+            llm=LLMSettings(
+                model="openai:legacy-chat",
+                base_url="https://legacy.example/v1",
+                credential_source="environment",
+                api_key_env="LEGACY_API_KEY",
+                model_kwargs={"temperature": 0.2},
+            )
+        )
+    )
+
+    with TestClient(
+        create_app(credential_store=MemoryCredentialStore())
+    ) as client:
+        draft = client.get("/user-config").json()
+
+    assert draft["exists"] is False
+    assert draft["llm_model"] == {
+        "model": "openai:legacy-chat",
+        "inference_provider": "legacy_dashboard_llm",
+        "base_url": None,
+        "options": {"temperature": 0.2},
+    }
+    assert draft["providers"] == [
+        {
+            "name": "legacy_dashboard_llm",
+            "base_url": "https://legacy.example/v1",
+            "model_provider": "openai",
+            "credential_mode": "preserve",
+            "api_key_env": "LEGACY_API_KEY",
+            "credential_description": "Environment: LEGACY_API_KEY",
+        }
+    ]
+    assert not config_path.exists()
+
+
+def test_legacy_stored_key_is_migrated_without_deleting_old_entry(
+    tmp_path, monkeypatch
+):
+    config_path = tmp_path / "user" / "config.yaml"
+    dashboard_root = tmp_path / "dashboard"
+    legacy_store = MemoryCredentialStore()
+    new_store = MemoryCredentialStore()
+    target = "origin:https://legacy.example"
+    legacy_id = credential_id("default", "llm")
+    store_api_key(
+        legacy_store,
+        credential_id=legacy_id,
+        target=target,
+        value="legacy-secret",
+    )
+    SettingsStore(dashboard_root).save(
+        GlobalSettings(
+            llm=LLMSettings(
+                model="openai:legacy-chat",
+                base_url="https://legacy.example/v1",
+                credential_source="stored",
+                credential_id=legacy_id,
+                credential_target=target,
+            )
+        )
+    )
+    monkeypatch.setenv("URSA_DASHBOARD_WORKSPACE_ROOT", str(dashboard_root))
+    monkeypatch.setattr("ursa.security.URSA_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(
+        "ursa_dashboard.settings.user_config_paths", lambda: [config_path]
+    )
+    monkeypatch.setattr(
+        "ursa_dashboard.user_config.user_config_paths", lambda: [config_path]
+    )
+    monkeypatch.setattr(
+        "ursa_dashboard.app.KeyringCredentialStore", lambda **_: new_store
+    )
+    monkeypatch.setattr(
+        "ursa_dashboard.credentials.KeyringCredentialStore",
+        lambda **_: new_store,
+    )
+
+    with TestClient(create_app(credential_store=legacy_store)) as client:
+        draft = edit_payload(client)
+        response = client.put("/user-config", json=draft)
+        assert response.status_code == 200, response.text
+
+    saved = yaml.safe_load(config_path.read_text())
+    assert saved["inference_providers"]["legacy_dashboard_llm"]["api_key"] == {
+        "keyring": True
+    }
+    assert new_store.get_secret("legacy_dashboard_llm") == "legacy-secret"
+    assert legacy_store.get_secret(legacy_id) is not None
+
+
+def test_failed_legacy_key_migration_requires_reentry_and_keeps_legacy(
+    tmp_path, monkeypatch
+):
+    config_path = tmp_path / "user" / "config.yaml"
+    dashboard_root = tmp_path / "dashboard"
+    legacy_store = MemoryCredentialStore()
+    new_store = MemoryCredentialStore()
+    legacy_id = credential_id("default", "llm")
+    # A mismatched binding must not be copied to the new provider.
+    store_api_key(
+        legacy_store,
+        credential_id=legacy_id,
+        target="origin:https://other.example",
+        value="old-session-secret",
+    )
+    SettingsStore(dashboard_root).save(
+        GlobalSettings(
+            llm=LLMSettings(
+                model="openai:legacy-chat",
+                base_url="https://legacy.example/v1",
+                credential_source="stored",
+                credential_id=legacy_id,
+                credential_target="origin:https://legacy.example",
+            )
+        )
+    )
+    monkeypatch.setenv("URSA_DASHBOARD_WORKSPACE_ROOT", str(dashboard_root))
+    monkeypatch.setattr("ursa.security.URSA_CACHE_DIR", tmp_path / "cache")
+    monkeypatch.setattr(
+        "ursa_dashboard.settings.user_config_paths", lambda: [config_path]
+    )
+    monkeypatch.setattr(
+        "ursa_dashboard.user_config.user_config_paths", lambda: [config_path]
+    )
+    monkeypatch.setattr(
+        "ursa_dashboard.app.KeyringCredentialStore", lambda **_: new_store
+    )
+    monkeypatch.setattr(
+        "ursa_dashboard.credentials.KeyringCredentialStore",
+        lambda **_: new_store,
+    )
+
+    with TestClient(create_app(credential_store=legacy_store)) as client:
+        response = client.get("/user-config")
+        draft = edit_payload(client)
+        assert (
+            "could not migrate"
+            in response.json()["credential_migration_message"]
+        )
+        provider = draft["providers"][0]
+        assert provider["credential_mode"] == "keyring"
+        assert provider["legacy_credential_migration"] is True
+        assert client.put("/user-config", json=draft).status_code == 400
+        provider["api_key"] = "replacement-secret"
+        saved = client.put("/user-config", json=draft)
+        assert saved.status_code == 200, saved.text
+
+    assert new_store.get_secret("legacy_dashboard_llm") == "replacement-secret"
+    assert legacy_store.get_secret(legacy_id) is not None
 
 
 def edit_payload(client):
@@ -74,7 +244,10 @@ def test_starter_and_secure_save_reload_catalog_and_session_credentials(
     assert "test-secret-only" not in response.text
     assert "test-secret-only" not in path.read_text()
     saved = yaml.safe_load(path.read_text())
-    reference = saved["inference_providers"]["my_lab"]["api_key"]["keyring"]
+    assert saved["inference_providers"]["my_lab"]["api_key"] == {
+        "keyring": True
+    }
+    reference = "my_lab"
     assert secrets.get_secret(reference) == "test-secret-only"
     assert UrsaConfig.from_file(path).llm_model.inference_provider == "my_lab"
     catalog = client.get("/inference-providers").json()["providers"]
@@ -94,7 +267,7 @@ def test_starter_and_secure_save_reload_catalog_and_session_credentials(
     assert client.get(
         f"/sessions/{session['session_id']}/credentials/status"
     ).json()["llm"]["usable"]
-    # Replacing a provider key does not invalidate a previous session snapshot.
+    # CLI-compatible provider references follow the provider's current key.
     replacement = edit_payload(client)
     next(p for p in replacement["providers"] if p["name"] == "my_lab").update(
         credential_mode="keyring", api_key="replacement-secret"
@@ -104,7 +277,7 @@ def test_starter_and_secure_save_reload_catalog_and_session_credentials(
         resolve_api_key(
             session["llm"], group="default", kind="llm", store=secrets
         )
-        == "test-secret-only"
+        == "replacement-secret"
     )
     changed_endpoint = session["llm"] | {
         "base_url": "https://another.example/v1"
@@ -143,9 +316,8 @@ def test_existing_config_preserves_unrelated_fields_secrets_and_backup(
         provider["base_url"]
         == original["inference_providers"]["openai"]["base_url"]
     )
-    assert (
-        secrets.get_secret(provider["api_key"]["keyring"]) == "existing-secret"
-    )
+    assert provider["api_key"] == {"keyring": True}
+    assert secrets.get_secret("openai") == "existing-secret"
     assert "existing-secret" not in path.read_text()
     assert (
         next(path.parent.glob("config.backup-*.yaml")).read_bytes()
