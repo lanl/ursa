@@ -3280,6 +3280,45 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     return String(s).replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;','\'':'&#39;'}[c]));
   }
 
+  function linkifyPlainText(text) {
+    // Escape everything first, then convert http(s) URLs into clickable links.
+    // This keeps descriptions XSS-safe while still allowing URLs.
+    const escaped = escHtml(String(text ?? ''));
+    const urlRe = /\bhttps?:\/\/[^\s<>"']+/g;
+
+    return escaped.replace(urlRe, (rawUrl) => {
+      // Trim trailing punctuation often used after URLs in prose.
+      let url = rawUrl;
+      while (/[)\].,;:!?]$/.test(url)) url = url.slice(0, -1);
+      if (!(url.startsWith('http://') || url.startsWith('https://'))) return rawUrl;
+      return `<a href="${url}" target="_blank" rel="noreferrer noopener">${url}</a>`;
+    });
+  }
+
+  function renderDescriptionWithLinks(text) {
+    const s = String(text || '');
+
+    // Escape first (so no HTML injection)
+    let out = escHtml(s);
+
+    // Convert markdown links: [label](https://example.com)
+    // (Only allow http(s) URLs)
+    out = out.replace(
+      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+      (_m, label, url) => {
+        const safeLabel = escHtml(label);
+        const safeUrl = escHtml(url);
+        return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`;
+      }
+    );
+
+    // Preserve newlines (your CSS already uses white-space: pre-line, but <br> works too)
+    // Optional: only if you are NOT relying on CSS white-space.
+    // out = out.replace(/\n/g, '<br>');
+
+    return out;
+  }
+
   async function api(method, path, body=null) {
     const opts = { method, headers: { 'Content-Type': 'application/json' } };
     if (body !== null) opts.body = JSON.stringify(body);
@@ -4907,37 +4946,77 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     return tooltip;
   }
 
+  // Hover/interactive tooltip state.
+  // We keep the tooltip open while the mouse is over either the triggering row
+  // or the tooltip itself so links are clickable.
+  let composerTooltipHoverToken = 0;
+  let composerTooltipHideTimer = null;
+
+  function cancelComposerTooltipHide() {
+    if (composerTooltipHideTimer) {
+      clearTimeout(composerTooltipHideTimer);
+      composerTooltipHideTimer = null;
+    }
+  }
+
+  function scheduleComposerTooltipHide(delayMs=140) {
+    cancelComposerTooltipHide();
+    composerTooltipHideTimer = setTimeout(() => hideComposerAgentTooltip(), delayMs);
+  }
+
   function showComposerAgentTooltip(button, agent) {
     const tooltip = composerAgentTooltipElement();
     const label = composerBehaviorLabel(agent) || agent.agent_id || 'Behavior';
     const description = agent.description || `Use ${agent.display_name || agent.agent_id}`;
+
+    composerTooltipHoverToken += 1;
+    tooltip.dataset.hoverToken = String(composerTooltipHoverToken);
+
     tooltip.replaceChildren();
     const title = document.createElement('strong');
     title.className = 'composerAgentTooltipTitle';
     title.textContent = label;
+
     const copy = document.createElement('span');
     copy.className = 'composerAgentTooltipCopy';
-    copy.textContent = description;
+    copy.innerHTML = linkifyPlainText(description);
+    copy.innerHTML = renderDescriptionWithLinks(description);
+
     tooltip.append(title, copy);
     tooltip.classList.add('visible');
     tooltip.setAttribute('aria-hidden', 'false');
 
+    // Allow interaction inside tooltip without closing menus.
+    tooltip.onmousedown = (e) => e.stopPropagation();
+    tooltip.onclick = (e) => e.stopPropagation();
+
+    // Position to the right of the hovered item, vertically centered.
     const buttonRect = button.getBoundingClientRect();
-    const tooltipRect = tooltip.getBoundingClientRect();
     const margin = 12;
     const gap = 10;
-    const centeredLeft = buttonRect.left + (buttonRect.width - tooltipRect.width) / 2;
-    const left = Math.min(
-      Math.max(margin, centeredLeft),
-      window.innerWidth - tooltipRect.width - margin,
-    );
-    let top = buttonRect.top - tooltipRect.height - gap;
-    if (top < margin) top = buttonRect.bottom + gap;
-    tooltip.style.left = `${Math.max(margin, left)}px`;
+
+    // Measure after content is in place; it's visible but can still be measured.
+    const tooltipRect = tooltip.getBoundingClientRect();
+
+    let left = buttonRect.right + gap;
+    let top = buttonRect.top + (buttonRect.height / 2) - (tooltipRect.height / 2);
+
+    // Clamp to viewport.
+    left = Math.min(left, window.innerWidth - tooltipRect.width - margin);
+    left = Math.max(margin, left);
+    top = Math.min(top, window.innerHeight - tooltipRect.height - margin);
+    top = Math.max(margin, top);
+
+    tooltip.style.left = `${left}px`;
     tooltip.style.top = `${top}px`;
+
+    // Keep it open when hovering tooltip.
+    tooltip.onmouseenter = () => cancelComposerTooltipHide();
+    tooltip.onmouseleave = () => scheduleComposerTooltipHide();
   }
 
   function hideComposerAgentTooltip() {
+    cancelComposerTooltipHide();
     const tooltip = $('#composerAgentTooltip');
     if (!tooltip) return;
     tooltip.classList.remove('visible');
@@ -4978,10 +5057,16 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
       btn.setAttribute('role', 'radio');
       btn.setAttribute('aria-checked', String(selected));
       btn.setAttribute('aria-label', `${agent.display_name || id}: ${agent.description || ''}`);
-      btn.addEventListener('mouseenter', () => showComposerAgentTooltip(btn, agent));
-      btn.addEventListener('mouseleave', hideComposerAgentTooltip);
-      btn.addEventListener('focus', () => showComposerAgentTooltip(btn, agent));
-      btn.addEventListener('blur', hideComposerAgentTooltip);
+      btn.addEventListener('mouseenter', () => {
+        cancelComposerTooltipHide();
+        showComposerAgentTooltip(btn, agent);
+      });
+      btn.addEventListener('mouseleave', () => scheduleComposerTooltipHide());
+      btn.addEventListener('focus', () => {
+        cancelComposerTooltipHide();
+        showComposerAgentTooltip(btn, agent);
+      });
+      btn.addEventListener('blur', () => scheduleComposerTooltipHide());
       btn.onclick = () => {
         hideComposerAgentTooltip();
         state.selectedComposerAgentId = id;
@@ -6042,10 +6127,10 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
         item.setAttribute('role', 'menuitem');
         const label = composerBehaviorLabel(agent) || id;
         item.innerHTML = `<div class="dropdownItemTitle">${escHtml(label)}</div>`;
-        item.addEventListener('mouseenter', () => showComposerAgentTooltip(item, agent));
-        item.addEventListener('mouseleave', hideComposerAgentTooltip);
-        item.addEventListener('focus', () => showComposerAgentTooltip(item, agent));
-        item.addEventListener('blur', hideComposerAgentTooltip);
+        item.addEventListener('mouseenter', () => { cancelComposerTooltipHide(); showComposerAgentTooltip(item, agent); });
+        item.addEventListener('mouseleave', () => scheduleComposerTooltipHide());
+        item.addEventListener('focus', () => { cancelComposerTooltipHide(); showComposerAgentTooltip(item, agent); });
+        item.addEventListener('blur', () => scheduleComposerTooltipHide());
 
         item.onclick = (e) => {
           e.preventDefault();
@@ -6520,7 +6605,7 @@ body::before {
 .dropdownItem { width: 100%; border: 0; background: transparent; color: var(--text); border-radius: 10px; padding: 10px 10px; cursor: pointer; text-align: left; font: inherit; }
 .dropdownItem:hover { background: rgba(11,87,208,0.08); }
 .dropdownItemTitle { font-weight: 700; font-size: 13px; line-height: 1.2; }
-.dropdownItemDesc { color: var(--muted); font-size: 12px; line-height: 1.35; margin-top: 2px; }
+.dropdownItemDesc { color: var(--muted); font-size: 12px; line-height: 1.35; margin-top: 2px; white-space: pre-line; }
 .dropdownEmpty { padding: 10px; color: var(--muted); font-size: 12px; }
 .btn.danger:hover { background: rgba(204,58,58,0.06); }
 
@@ -6598,10 +6683,10 @@ body::before {
 .composerAgentButton.selected { color: #0b57d0; border-color: rgba(11,87,208,0.42); background: rgba(11,87,208,0.08); }
 :root[data-theme="dark"] .composerAgentButton:hover { border-color: #737b87; }
 :root[data-theme="dark"] .composerAgentButton.selected { color: #8ab4ff; border-color: rgba(138,180,255,0.50); background: rgba(138,180,255,0.10); }
-.composerAgentTooltip { position: fixed; z-index: 300; visibility: hidden; width: min(340px, calc(100vw - 24px)); box-sizing: border-box; padding: 12px 14px 13px; border: 1px solid rgba(17,24,39,0.16); border-radius: 12px; background: rgba(255,255,255,0.98); color: #252a32; box-shadow: 0 16px 38px rgba(15,23,42,0.18), 0 3px 10px rgba(15,23,42,0.10); opacity: 0; transform: translateY(4px); pointer-events: none; text-align: left; transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease; }
+.composerAgentTooltip { position: fixed; z-index: 300; visibility: hidden; width: min(340px, calc(100vw - 24px)); box-sizing: border-box; padding: 12px 14px 13px; border: 1px solid rgba(17,24,39,0.16); border-radius: 12px; background: rgba(255,255,255,0.98); color: #252a32; box-shadow: 0 16px 38px rgba(15,23,42,0.18), 0 3px 10px rgba(15,23,42,0.10); opacity: 0; transform: translateY(4px); pointer-events: auto; text-align: left; transition: opacity 120ms ease, transform 120ms ease, visibility 120ms ease; }
 .composerAgentTooltip.visible { visibility: visible; opacity: 1; transform: translateY(0); }
 .composerAgentTooltipTitle { display: block; margin-bottom: 4px; color: #111827; font-size: 13px; font-weight: 750; line-height: 1.25; letter-spacing: 0.01em; }
-.composerAgentTooltipCopy { display: block; font-size: 14px; font-weight: 450; line-height: 1.48; }
+.composerAgentTooltipCopy { display: block; font-size: 14px; font-weight: 450; line-height: 1.48; white-space: pre-line; }
 :root[data-theme="dark"] .composerAgentTooltip { border-color: #49515d; background: rgba(35,40,48,0.98); color: #dce2ea; box-shadow: 0 18px 44px rgba(0,0,0,0.40), 0 3px 10px rgba(0,0,0,0.26); }
 :root[data-theme="dark"] .composerAgentTooltipTitle { color: #f3f6fa; }
 textarea, input, select { font: inherit; box-sizing: border-box; }

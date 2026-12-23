@@ -200,7 +200,7 @@ register(
         spec=AgentSpec(
             agent_id="execution_agent",
             display_name="Execute",
-            description="Tool-using agent that can write/edit files and run shell commands. Uses an internal review to push it to fully complete the users request. Best for complex tasks where a quick agentic run may miss details or stop early. Web/arXiv/OSTI search tools available when the dashboard is started with --use-web or agent_init.use_web=true.",
+            description="Synopsis: Tool-using agent that can write/edit files and run shell commands. Uses an internal review to push it to fully complete the users request. \n Best for complex tasks where a quick agentic run may miss details or stop early. \n Web/arXiv/OSTI search tools available when the dashboard is started with --use-web or agent_init.use_web=true. \n [Documentation](https://lanl.github.io/ursa/latest/agents/execution/)",
             capabilities=AgentCapabilities(
                 supports_streaming=False,
                 supports_cancellation=False,
