@@ -6950,7 +6950,13 @@ textarea { width: 100%; min-height: 90px; resize: vertical; padding: 10px; borde
 
 .fileItem { flex: 1 1 auto; text-align:left; border: 1px solid var(--border); background: #fff; padding: 8px 10px; border-radius: 10px; cursor:pointer; font-family: var(--mono); font-size: 12px; }
 .fileItem.selected { border-color: #0b57d0; }
-.fileName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fileName {
+  /* Wrap long paths so the Download button stays aligned without horizontal scrolling. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.25;
+}
 .fileMeta { margin-top: 4px; font-family: var(--sans); font-size: 11px; }
 
 .fileDl { flex: 0 0 auto; display:inline-flex; align-items:center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: #fff; color: #0b57d0; text-decoration: none; font-family: var(--mono); font-size: 12px; }
