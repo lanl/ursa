@@ -3246,6 +3246,10 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     es: null,
     logs: { stdout: '', stderr: '' },
     workspaceInfo: null,
+    workspaceFiles: [],
+
+    // Artifacts sorting
+    artifactsSort: loadPref('ursa.ui.artifactsSort', 'default'), // default | az | za | newest | oldest
 
     // Panel visibility (left sidebar is always shown). Every dashboard load
     // starts with the work panels closed so the welcome screen can orient users.
@@ -4891,6 +4895,114 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     if (iframe) { iframe.style.display = ''; iframe.src = prev; }
   }
 
+  function getArtifactsSorted(files) {
+    const arr = Array.isArray(files) ? [...files] : [];
+    const mode = String(state.artifactsSort || 'default');
+    if (mode === 'default') return arr;
+
+    const getPath = (f) => String(f?.rel_path || f?.path || f?.name || '');
+    const getMtime = (f) => {
+      const v = f?.mtime ?? f?.modified_time ?? f?.modified ?? f?.updated_at ?? 0;
+      const n = (typeof v === 'string') ? Date.parse(v) : Number(v);
+      return Number.isFinite(n) ? n : 0;
+    };
+
+    if (mode === 'az') arr.sort((a,b) => getPath(a).localeCompare(getPath(b)));
+    else if (mode === 'za') arr.sort((a,b) => getPath(b).localeCompare(getPath(a)));
+    else if (mode === 'newest') arr.sort((a,b) => getMtime(b) - getMtime(a));
+    else if (mode === 'oldest') arr.sort((a,b) => getMtime(a) - getMtime(b));
+
+    return arr;
+  }
+
+  function artifactsSortLabel(mode) {
+    switch (String(mode || 'default')) {
+      case 'az': return 'A → Z';
+      case 'za': return 'Z → A';
+      case 'newest': return 'Newest';
+      case 'oldest': return 'Oldest';
+      default: return 'Default';
+    }
+  }
+
+  function renderArtifactsSortButton() {
+    const host = $('#artifactsControls');
+    if (!host) return;
+    host.innerHTML = '';
+
+    const wrap = document.createElement('div');
+    wrap.className = 'artifactsControls';
+
+    const sortBtn = document.createElement('button');
+    sortBtn.type = 'button';
+    sortBtn.className = 'btn';
+    sortBtn.id = 'sortFilesBtn';
+    sortBtn.textContent = `Sort: ${artifactsSortLabel(state.artifactsSort)}`;
+
+    const menu = document.createElement('div');
+    menu.className = 'artifactsSortMenu hidden';
+    menu.innerHTML = `
+      <button type="button" data-sort="default">Default (server order)</button>
+      <button type="button" data-sort="az">Alphabetical (A → Z)</button>
+      <button type="button" data-sort="za">Alphabetical (Z → A)</button>
+      <button type="button" data-sort="newest">Newest first</button>
+      <button type="button" data-sort="oldest">Oldest first</button>
+    `;
+
+    const closeMenu = () => menu.classList.add('hidden');
+    const toggleMenu = () => menu.classList.toggle('hidden');
+
+    sortBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      toggleMenu();
+    };
+
+    menu.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-sort]');
+      if (!btn) return;
+      state.artifactsSort = btn.getAttribute('data-sort') || 'default';
+      savePref('ursa.ui.artifactsSort', state.artifactsSort);
+      sortBtn.textContent = `Sort: ${artifactsSortLabel(state.artifactsSort)}`;
+      closeMenu();
+      renderWorkspace(getArtifactsSorted(state.workspaceFiles || []));
+    });
+
+    document.addEventListener('click', (e) => {
+      if (wrap.contains(e.target)) return;
+      closeMenu();
+    });
+
+    wrap.appendChild(sortBtn);
+    wrap.appendChild(menu);
+    host.appendChild(wrap);
+  }
+
+  function formatArtifactMtime(file) {
+    // Backend provides st.st_mtime (Python), which is epoch *seconds* (float).
+    const v = file?.mtime ?? file?.modified_time ?? file?.modified ?? file?.updated_at ?? 0;
+    let ms = 0;
+    if (typeof v === 'string') {
+      const t = Date.parse(v);
+      ms = Number.isFinite(t) ? t : 0;
+    } else {
+      const n = Number(v);
+      if (Number.isFinite(n)) {
+        // Heuristic: values under 1e12 are seconds, otherwise milliseconds.
+        ms = (n > 1e12) ? n : Math.round(n * 1000);
+      }
+    }
+    if (!ms) return '';
+    try {
+      return new Date(ms).toLocaleString(undefined, {
+        year: 'numeric', month: 'short', day: '2-digit',
+        hour: '2-digit', minute: '2-digit'
+      });
+    } catch {
+      return '';
+    }
+  }
+
   function renderWorkspace(files) {
     const list = $('#workspaceFiles');
     const hint = $('#workspaceHint');
@@ -4914,8 +5026,19 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
       btn.type = 'button';
       btn.className = 'fileItem';
       btn.dataset.path = f.rel_path;
-      btn.textContent = f.rel_path;
       btn.onclick = () => openArtifact(f);
+
+      const name = document.createElement('div');
+      name.className = 'fileName';
+      name.textContent = f.rel_path;
+
+      const meta = document.createElement('div');
+      meta.className = 'fileMeta muted';
+      const ts = formatArtifactMtime(f);
+      meta.textContent = ts ? `Modified: ${ts}` : '';
+
+      btn.appendChild(name);
+      if (ts) btn.appendChild(meta);
 
       const dl = document.createElement('a');
       dl.className = 'fileDl';
@@ -4945,7 +5068,8 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     try {
       const res = await api('GET', `/sessions/${encodeURIComponent(state.activeSessionId)}/workspace`);
       state.workspaceInfo = res;
-      renderWorkspace(res.files || []);
+      state.workspaceFiles = res.files || [];
+      renderWorkspace(getArtifactsSorted(state.workspaceFiles));
     } catch (e) {
       const list = $('#workspaceFiles');
       if (list) list.innerHTML = `<div class="muted">Failed to load workspace: ${escHtml(e.message)}</div>`;
@@ -6210,6 +6334,7 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
 
     $('#refreshFilesBtn').onclick = async () => { await refreshWorkspace(); };
     $('#setWorkspaceBtn').onclick = async () => { await chooseWorkspaceFolder(); };
+    renderArtifactsSortButton();
 
     // Upload files into the active session workspace
     const uploadBtn = $('#uploadFilesBtn');
@@ -6825,6 +6950,8 @@ textarea { width: 100%; min-height: 90px; resize: vertical; padding: 10px; borde
 
 .fileItem { flex: 1 1 auto; text-align:left; border: 1px solid var(--border); background: #fff; padding: 8px 10px; border-radius: 10px; cursor:pointer; font-family: var(--mono); font-size: 12px; }
 .fileItem.selected { border-color: #0b57d0; }
+.fileName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fileMeta { margin-top: 4px; font-family: var(--sans); font-size: 11px; }
 
 .fileDl { flex: 0 0 auto; display:inline-flex; align-items:center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: #fff; color: #0b57d0; text-decoration: none; font-family: var(--mono); font-size: 12px; }
 .fileDl:hover { border-color: #bbb; }
@@ -6832,6 +6959,35 @@ textarea { width: 100%; min-height: 90px; resize: vertical; padding: 10px; borde
 #filesDetails { flex: 0 0 auto; }
 #workspacePath { max-width: 100%; overflow-wrap: anywhere; }
 #workspaceFiles { max-height: 32vh; overflow:auto; padding-right: 4px; }
+
+.artifactsControls { position: relative; display: inline-flex; gap: 8px; align-items: center; }
+.artifactsSortMenu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  min-width: 220px;
+  background: var(--panelSolid);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 6px;
+  box-shadow: 0 10px 24px rgba(0,0,0,0.12);
+  z-index: 120;
+}
+.artifactsSortMenu.hidden { display: none; }
+.artifactsSortMenu button {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text);
+  font: inherit;
+}
+.artifactsSortMenu button:hover {
+  background: rgba(11,87,208,0.08);
+}
 
 iframe { width: 100%; flex: 1 1 auto; min-height: 320px; border: 1px solid var(--border); border-radius: 12px; background:#fff; }
 
@@ -7603,6 +7759,7 @@ textarea.input { width: 100%; box-sizing: border-box; resize: vertical; }
         <button class="btn" id="setWorkspaceBtn" type="button">Set workspace</button>
         <button class="btn" id="refreshFilesBtn" type="button">Refresh</button>
         <button class="btn" id="uploadFilesBtn" type="button">Upload</button>
+        <span id="artifactsControls"></span>
       </div>
     </div>
 
