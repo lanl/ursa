@@ -3295,30 +3295,6 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     });
   }
 
-  function renderDescriptionWithLinks(text) {
-    const s = String(text || '');
-
-    // Escape first (so no HTML injection)
-    let out = escHtml(s);
-
-    // Convert markdown links: [label](https://example.com)
-    // (Only allow http(s) URLs)
-    out = out.replace(
-      /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
-      (_m, label, url) => {
-        const safeLabel = escHtml(label);
-        const safeUrl = escHtml(url);
-        return `<a href="${safeUrl}" target="_blank" rel="noopener noreferrer">${safeLabel}</a>`;
-      }
-    );
-
-    // Preserve newlines (your CSS already uses white-space: pre-line, but <br> works too)
-    // Optional: only if you are NOT relying on CSS white-space.
-    // out = out.replace(/\n/g, '<br>');
-
-    return out;
-  }
-
   async function api(method, path, body=null) {
     const opts = { method, headers: { 'Content-Type': 'application/json' } };
     if (body !== null) opts.body = JSON.stringify(body);
@@ -4461,13 +4437,14 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     list.innerHTML = '';
 
     for (const s of state.sessions) {
+        const isActive = state.activeSessionId === s.session_id;
         const row = document.createElement('div');
-        row.className = 'sessionRow';
+        row.className = 'sessionRow' + (isActive ? ' isActive' : '');
 
         const btn = document.createElement('button');
         btn.type = 'button';
         const isRunning = !!s.active_run_id;
-        btn.className = 'histItem' + (state.activeSessionId === s.session_id ? ' selected' : '') + (isRunning ? ' running' : ' idle');
+        btn.className = 'histItem' + (isActive ? ' selected' : '') + (isRunning ? ' running' : ' idle');
         btn.onclick = () => loadSession(s.session_id);
 
         const title = document.createElement('div');
@@ -4496,6 +4473,49 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
 
         btn.appendChild(title);
         btn.appendChild(meta);
+
+        if (isActive) {
+          const detail = document.createElement('div');
+          detail.className = 'sessionActiveDetails muted small';
+
+          const ws = state.workspaceInfo || {};
+          const wsConfigured = !!ws.configured;
+          const wsMode = String(ws.workspace_mode || '');
+          const wsPath = String(ws.workspace_path || '');
+          const wsLegacy = String(ws.default_workspace_path || '');
+
+          let wsLine = 'Workspace: not set';
+          if (wsConfigured) {
+            wsLine = (wsMode === 'temporary')
+              ? `Workspace: temporary (${wsPath || 'ready'})`
+              : `Workspace: ${wsPath}`;
+          } else if (wsLegacy) {
+            wsLine = `Workspace: not set (previous: ${wsLegacy})`;
+          }
+
+          const runLine = s.active_run_id
+            ? `Active run: ${s.active_run_id}`
+            : (s.last_run_id ? `Last run: ${s.last_run_id}` : 'No runs yet');
+
+          detail.innerHTML = `
+            <div class="sessionActiveLine"><span class="mono">${escHtml(runLine)}</span></div>
+            <div class="sessionActiveLine">${escHtml(wsLine)}</div>
+            ${!wsConfigured ? `<div class="sessionActiveLine"><button class="btn" data-action="set-workspace" type="button">Set workspace…</button></div>` : ''}
+          `;
+
+          const wsBtn = detail.querySelector('button[data-action="set-workspace"]');
+          if (wsBtn) {
+            wsBtn.onclick = async (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              await chooseWorkspaceFolder();
+              await refreshWorkspace();
+              renderSessions();
+            };
+          }
+
+          btn.appendChild(detail);
+        }
 
         const gearWrap = document.createElement('div');
         gearWrap.className = 'sessionMenuWrap';
@@ -4980,7 +5000,6 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     const copy = document.createElement('span');
     copy.className = 'composerAgentTooltipCopy';
     copy.innerHTML = linkifyPlainText(description);
-    copy.innerHTML = renderDescriptionWithLinks(description);
 
     tooltip.append(title, copy);
     tooltip.classList.add('visible');
@@ -5105,6 +5124,24 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     } catch (e) {
       alert(String(e && e.message ? e.message : e));
     }
+    // keep Settings -> Workspace row in sync
+    renderSettingsWorkspaceStatus();
+  }
+
+  function renderSettingsWorkspaceStatus() {
+    const mode = String(state.workspaceInfo?.workspace_mode || '').trim();
+    const path = String(state.workspaceInfo?.workspace_path || '').trim();
+    const configured = !!state.workspaceInfo?.configured;
+
+    const status = $('#settingsWorkspaceStatus');
+    if (!status) return;
+    if (!configured) {
+      status.textContent = 'Not configured for the active session.';
+      return;
+    }
+    status.textContent = (mode === 'temporary')
+      ? 'Temporary workspace is in use.'
+      : `Workspace: ${path}`;
   }
 
   async function ensureSessionWorkspaceConfigured() {
@@ -5711,6 +5748,8 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     applyTheme(state.settings?.ui?.theme || 'system');
     setSettingsModalMode(mode, session);
 
+    renderSettingsWorkspaceStatus();
+
     const globalLlm = state.settings.llm || {};
     const globalEmbedding = state.settings.embedding || {};
     const llm = mode === 'session' ? _mergeSettingsObjects(globalLlm, session?.llm || {}, ['model_kwargs']) : globalLlm;
@@ -6262,6 +6301,15 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     $('#closeSettingsBtn').onclick = cancelSettings;
     $('#settingsBackdrop').onclick = cancelSettings;
 
+    // Workspace controls in Settings modal
+    const settingsSetWs = $('#settingsSetWorkspaceBtn');
+    if (settingsSetWs) {
+      settingsSetWs.onclick = async () => {
+        await chooseWorkspaceFolder();
+        renderSettingsWorkspaceStatus();
+      };
+    }
+
     const mAdd = $('#mcpAddUpdateBtn');
     if (mAdd) mAdd.onclick = upsertMcpServerFromEditor;
     const mRem = $('#mcpRemoveBtn');
@@ -6650,6 +6698,42 @@ body::before {
 .sessionMenu button:hover { background: rgba(11,87,208,0.08); }
 .sessionMenu button.danger { color: #cc3a3a; }
 .sessionMenu button:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* Stronger visual highlight for the active session row */
+.sessionRow.isActive .histItem {
+  border-color: #0b57d0;
+  box-shadow: 0 0 0 3px rgba(11,87,208,0.18);
+  border-left: 4px solid rgba(11,87,208,0.55);
+  padding-left: 8px;
+}
+:root[data-theme="dark"] .sessionRow.isActive .histItem {
+  border-color: #8ab4ff;
+  box-shadow: 0 0 0 3px rgba(138,180,255,0.18);
+  border-left-color: rgba(138,180,255,0.65);
+}
+
+/* Expanded details visible only for the active session */
+.sessionActiveDetails {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(0,0,0,0.15);
+  display: grid;
+  gap: 6px;
+}
+:root[data-theme="dark"] .sessionActiveDetails {
+  border-top-color: rgba(255,255,255,0.18);
+}
+.sessionActiveLine {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.sessionActiveDetails .btn {
+  padding: 6px 8px;
+  border-radius: 10px;
+}
 
 .histItem { width: 100%; text-align:left; border: 1px solid var(--border); background: #fff; padding: 10px; border-radius: 10px; margin-bottom: 10px; cursor: pointer; }
 .histItem.selected { border-color: #0b57d0; box-shadow: 0 0 0 2px rgba(11,87,208,0.10); }
@@ -7595,6 +7679,21 @@ textarea.input { width: 100%; box-sizing: border-box; resize: vertical; }
         <div class="settingsPane" data-settings-pane="llm">
           <div class="section">
             <div class="sectionHead">LLM</div>
+
+            <div class="fieldRow">
+              <div class="label">Workspace</div>
+              <div class="row" style="justify-content:flex-start; gap:10px; flex-wrap:wrap">
+                <button class="btn" id="settingsSetWorkspaceBtn" type="button">Set workspace…</button>
+                <div class="muted small" id="settingsWorkspaceStatus" role="status">Not configured for the active session.</div>
+              </div>
+            </div>
+            <div class="fieldHelp">
+              <div></div>
+              <div class="fieldHelpText">
+                Workspace is session-scoped. Select a session first, then set or change its workspace folder (or use a temporary workspace).
+              </div>
+            </div>
+
             <div class="fieldRow"><div class="label">Inference provider</div><select class="input" id="set_llm_inference_provider"><option value="">Direct / custom endpoint</option></select></div>
             <div class="fieldHelp"><div></div><div class="fieldHelpText" id="set_llm_provider_status">Choose a configured provider or continue using a direct endpoint.</div></div>
             <div class="fieldRow"><div class="label">Base URL</div><input class="input" id="set_base_url" placeholder="Model Provider Default" /></div>
