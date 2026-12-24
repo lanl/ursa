@@ -6155,11 +6155,18 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
         window.setSessionNewMenuOpen(menu.hidden); // toggle
       });
 
-      document.addEventListener('click', () => window.setSessionNewMenuOpen(false));
+      // Close the menu on any click except the "New" button itself.
+      // This includes clicks inside the dropdown, so users aren't forced to pick an agent.
+      document.addEventListener('click', (e) => {
+        if (newBtn && newBtn.contains(e.target)) return;
+        window.setSessionNewMenuOpen(false);
+      });
+
       document.addEventListener('keydown', (e) => {
         if (e.key === 'Escape') window.setSessionNewMenuOpen(false);
       });
-      menu.addEventListener('click', (e) => e.stopPropagation());
+      // NOTE: do NOT stop propagation on menu clicks; we want inside clicks to close it.
+
     }
 
     $('#refreshFilesBtn').onclick = async () => { await refreshWorkspace(); };
