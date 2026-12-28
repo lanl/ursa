@@ -998,7 +998,7 @@ def plot_token_rates_by_model(
 
     x = np.arange(len(cats))
     w = 0.38
-    denom_thread = max(1e-9, float(window_seconds or 0.0))
+    denom_thread = float(window_seconds or 0.0)
 
     for i, model in enumerate(models):
         ax = axes[i]
@@ -1010,7 +1010,9 @@ def plot_token_rates_by_model(
         )
 
         per_llm = [v / denom_llm for v in totals]
-        per_thread = [v / denom_thread for v in totals]
+        per_thread = [
+            v / denom_thread if denom_thread > 0 else 0.0 for v in totals
+        ]
 
         b1 = ax.bar(
             x - w / 2,
