@@ -97,7 +97,10 @@ class WindowsSandbox(BaseSandbox):
             },
             "ui": {"disable": False},
         }
-        if not allow_network:
+        if allow_network:
+            # MXC blocks outbound network access when no policy is given.
+            config["network"] = {"egress": {"default": "allow"}}
+        else:
             config["network"] = {
                 "egress": {"default": "deny"},
                 "ingress": {"default": "deny", "hostLoopback": "deny"},
