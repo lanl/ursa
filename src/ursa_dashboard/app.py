@@ -1227,6 +1227,43 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     # Sessions (multi-turn chat)
     # ----------------------------
 
+    def _default_export_name() -> str:
+        return datetime.now(timezone.utc).strftime("saved_session_%Y%m%d_%H%M%S")
+
+    def _export_session_transcript(
+        session_id: str,
+        *,
+        export_name: str | None,
+        export_dir: Path,
+        limit: int = 2000,
+    ) -> Path:
+        """Write the session transcript to <export_dir>/<export_name>.json.
+
+        Export format is a lightweight JSON object:
+          {"session": <session_obj>, "messages": [<message_obj>, ...]}
+        """
+
+        name = str(export_name or "").strip() or _default_export_name()
+        # Keep filenames safe across platforms.
+        safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in name)
+        safe = safe.strip("._-") or _default_export_name()
+
+        export_dir.mkdir(parents=True, exist_ok=True)
+        sess = session_read_session(rm.dashboard_root, session_id)
+        msgs = session_read_messages(rm.dashboard_root, session_id, limit=limit)
+        payload = {
+            "exported_at": datetime.now(timezone.utc).isoformat(),
+            "session": sess,
+            "messages": msgs,
+        }
+
+        out = export_dir / f"{safe}.json"
+        out.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return out
+
     @app.get(
         "/sessions",
         response_model=SessionListResponse,
@@ -1461,6 +1498,75 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
         except Exception:
             raise HTTPException(status_code=404, detail="Unknown session_id")
         return session_read_messages(rm.dashboard_root, session_id, limit=limit)
+
+    @app.post(
+        "/sessions/{session_id}/export",
+        dependencies=[Depends(require_auth)],
+    )
+    def export_session_transcript(
+        session_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Export the session transcript as a JSON file into the session workspace.
+
+        By default writes to:
+          <session workspace>/saved_session_<timestamp>.json
+
+        payload supports:
+          - name: filename stem (default saved_session_<timestamp>)
+          - path: directory within the session workspace (default workspace root)
+        """
+
+        payload = payload or {}
+        try:
+            sess = session_read_session(rm.dashboard_root, session_id)
+        except Exception:
+            raise HTTPException(status_code=404, detail="Unknown session_id")
+
+        export_name = str(payload.get("name") or "").strip() or None
+        export_dir_raw = payload.get("path")
+
+        workspace = _require_session_workspace_dir(session_id, sess)
+        export_dir = workspace
+        if export_dir_raw is not None and str(export_dir_raw).strip():
+            raw = str(export_dir_raw).strip()
+            desired = Path(raw).expanduser()
+
+            # Only allow relative export directories. This makes it unambiguous
+            # to the user that the folder is within the session workspace.
+            if desired.is_absolute():
+                raise HTTPException(
+                    status_code=403,
+                    detail="Export path must be within the session workspace.",
+                )
+
+            # Resolve the candidate against the workspace and jail it.
+            candidate = (workspace / desired).resolve()
+            try:
+                rel = candidate.relative_to(workspace)
+            except Exception:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Export path must be within the session workspace.",
+                )
+            export_dir = safe_join(workspace, rel.as_posix())
+
+        out = _export_session_transcript(
+            session_id,
+            export_name=export_name,
+            export_dir=export_dir,
+        )
+
+        resp: dict[str, Any] = {
+            "ok": True,
+            "session_id": session_id,
+            "path": str(out),
+        }
+        try:
+            resp["rel_path"] = out.relative_to(workspace).as_posix()
+        except Exception:
+            resp["rel_path"] = None
+        return resp
 
     @app.post(
         "/sessions/{session_id}/message",
@@ -3505,6 +3611,7 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     initSplitter($('#leftSplitter'), left, { side: 'left', minPx: 220, maxPx: 700, prefKey: 'ursa.ui.leftWidth' });
     initSplitter($('#rightSplitter'), right, { side: 'right', minPx: 260, maxPx: 1200, prefKey: 'ursa.ui.rightWidth' });
     setupMiddleSplitter();
+    setupArtifactsPinnedSplitter();
   }
 
   function initSplitter(splitterEl, panelEl, cfg) {
@@ -3628,6 +3735,86 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     split.addEventListener('dblclick', () => {
       run.style.height = '';
       savePref('ursa.ui.runSectionHeight', null);
+    });
+  }
+
+  function setupArtifactsPinnedSplitter() {
+    const split = $('#artifactsPinnedSplitter');
+    const rightPanel = $('#rightPanel');
+    const filesDetails = $('#filesDetails');
+    const pins = $('#pinnedArtifacts');
+    if (!split || !rightPanel || !filesDetails || !pins) return;
+
+    const savedH = loadPref('ursa.ui.filesDetailsHeight', null);
+    if (typeof savedH === 'number' && Number.isFinite(savedH) && savedH > 0) {
+      filesDetails.style.height = `${Math.round(savedH)}px`;
+    }
+
+    let dragging = false;
+    let startY = 0;
+    let startH = 0;
+
+    const cleanupDrag = () => {
+      dragging = false;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      setDragShield(false);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+    };
+
+    const onMove = (e) => {
+      if (!dragging) return;
+      const dy = e.clientY - startY;
+
+      // Resizing the artifacts list (Files <details>) only; pinned + preview consume remaining space.
+      const panelH = rightPanel.getBoundingClientRect().height;
+      const pinnedH = pins.getBoundingClientRect().height;
+
+      const minFiles = 120;
+      const minPreview = 280;
+      const splitterH = 12; // .hsplitter
+      const detailsSummaryH = (filesDetails.querySelector('summary')?.getBoundingClientRect().height || 0);
+
+      // Max files height leaves room for pins + preview + splitter.
+      // Ensure we never size smaller than the summary itself.
+      const maxFiles = Math.max(
+        Math.max(minFiles, detailsSummaryH + 16),
+        panelH - pinnedH - minPreview - splitterH
+      );
+
+      let h = startH + dy;
+      h = clamp(h, Math.max(minFiles, detailsSummaryH + 16), maxFiles);
+      filesDetails.style.height = `${Math.round(h)}px`;
+    };
+
+    const onUp = () => {
+      if (!dragging) return;
+      try {
+        const h = filesDetails.getBoundingClientRect().height;
+        savePref('ursa.ui.filesDetailsHeight', Math.round(h));
+      } catch {}
+      cleanupDrag();
+    };
+
+    split.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      dragging = true;
+      startY = e.clientY;
+      startH = filesDetails.getBoundingClientRect().height;
+      document.body.style.cursor = 'row-resize';
+      document.body.style.userSelect = 'none';
+      setDragShield(true);
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+      window.addEventListener('blur', onUp);
+      e.preventDefault();
+    });
+
+    split.addEventListener('dblclick', () => {
+      filesDetails.style.height = '';
+      savePref('ursa.ui.filesDetailsHeight', null);
     });
   }
 
@@ -4234,6 +4421,130 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
         if (state.activeSessionId) await loadSession(state.activeSessionId);
       } catch {}
     };
+  }
+
+  function defaultExportName() {
+    // saved_session_YYYYMMDD_HHMMSS (UTC-ish from browser clock)
+    const d = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return `saved_session_${d.getUTCFullYear()}${pad(d.getUTCMonth()+1)}${pad(d.getUTCDate())}_${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
+  }
+
+  function openExportSessionDialog() {
+    return new Promise((resolve) => {
+      const modal = $('#exportSessionModal');
+      const nameInput = $('#exportSessionNameInput');
+      const pathInput = $('#exportSessionPathInput');
+      const wsPathEl = $('#exportSessionWorkspacePath');
+      const err = $('#exportSessionError');
+      const okBtn = $('#exportSessionDoBtn');
+      const cancelBtn = $('#closeExportSessionBtn');
+      const backdrop = $('#exportSessionBackdrop');
+
+      if (!modal || !nameInput || !pathInput || !err || !okBtn || !cancelBtn || !backdrop) {
+        resolve(null);
+        return;
+      }
+
+      // Reset fields each time.
+      nameInput.value = defaultExportName();
+      pathInput.value = '';
+      err.textContent = '';
+
+      // Show the resolved workspace path (read-only).
+      if (wsPathEl) {
+        const ws = String(state.workspaceInfo?.workspace_path || '').trim();
+        wsPathEl.textContent = ws ? ws : '(workspace not configured)';
+        wsPathEl.title = wsPathEl.textContent;
+      }
+
+      const cleanup = (result) => {
+        modal.classList.remove('open');
+        okBtn.onclick = null;
+        cancelBtn.onclick = null;
+        backdrop.onclick = null;
+        document.removeEventListener('keydown', onKeydown);
+        resolve(result);
+      };
+
+      const onKeydown = (e) => {
+        if (e.key === 'Escape') cleanup(null);
+      };
+
+      okBtn.onclick = () => {
+        const name = String(nameInput.value || '').trim();
+        const path = String(pathInput.value || '').trim();
+
+        // Client-side guardrails: export folder must be relative to the workspace.
+        // Backend still enforces the workspace jail.
+        if (path) {
+          // Disallow absolute paths (POSIX and Windows drive paths).
+          if (path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path)) {
+            err.textContent = 'Folder must be a relative path inside the workspace root.';
+            pathInput.focus();
+            return;
+          }
+          // Disallow parent traversal.
+          if (path.split(/[\\/]+/).includes('..')) {
+            err.textContent = 'Folder cannot contain "..".';
+            pathInput.focus();
+            return;
+          }
+        }
+
+        cleanup({ name, path });
+      };
+      cancelBtn.onclick = () => cleanup(null);
+      backdrop.onclick = () => cleanup(null);
+
+      document.addEventListener('keydown', onKeydown);
+      modal.classList.add('open');
+      nameInput.focus();
+      nameInput.setSelectionRange(nameInput.value.length, nameInput.value.length);
+    });
+  }
+
+  async function exportActiveSession() {
+    if (!state.activeSessionId) {
+      alert('Select a session first');
+      return;
+    }
+
+    // Ensure workspaceInfo is loaded for the active session so the dialog can
+    // show the resolved workspace root.
+    try {
+      if (!state.workspaceInfo || state.workspaceInfo.session_id !== state.activeSessionId) {
+        await refreshWorkspace();
+      }
+    } catch {}
+
+    const choice = await openExportSessionDialog();
+    if (!choice) return;
+
+    const modal = $('#exportSessionModal');
+    const err = $('#exportSessionError');
+    const okBtn = $('#exportSessionDoBtn');
+    if (err) err.textContent = '';
+    if (okBtn) okBtn.disabled = true;
+
+    try {
+      const payload = {};
+      if (choice.name) payload.name = choice.name;
+      if (choice.path) payload.path = choice.path;
+      const res = await api('POST', `/sessions/${encodeURIComponent(state.activeSessionId)}/export`, payload);
+
+      // Close modal (it may still be open if export takes time).
+      if (modal) modal.classList.remove('open');
+
+      const where = res.rel_path ? res.rel_path : (res.path || '(unknown path)');
+      alert(`Exported transcript to: ${where}`);
+      await refreshWorkspace();
+    } catch (e) {
+      if (err) err.textContent = String(e && e.message ? e.message : e);
+      else alert(String(e && e.message ? e.message : e));
+    } finally {
+      if (okBtn) okBtn.disabled = false;
+    }
   }
 
   function chooseWorkspaceSelection({ title='Choose a workspace', currentPath='' } = {}) {
@@ -4915,6 +5226,25 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     return arr;
   }
 
+  function svgIcon(name) {
+    // Inline SVG icons (no external deps)
+    // Use currentColor so icons inherit button/link color.
+    const common = 'class="icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"';
+    switch (name) {
+      case 'download':
+        // Material-ish: download arrow into tray
+        return `<svg ${common}><path fill="currentColor" d="M5 20h14v-2H5v2zm7-18v10.17l3.59-3.58L17 10l-5 5-5-5 1.41-1.41L11 12.17V2h1z"/></svg>`;
+      case 'pin':
+        // Simple pushpin outline
+        return `<svg ${common}><path fill="currentColor" d="M14 2h-4v3.2l-3.2 3.2V12h2.7l.9 9h3.2l.9-9H17V8.4L14 5.2V2zm1 8v0H9V9.1l3-3V4h0v2.1l3 3V10z"/></svg>`;
+      case 'pinOff':
+        // Pushpin with slash (used for "unpin")
+        return `<svg ${common}><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M6 6l12 12"/><path fill="currentColor" d="M14 2h-4v3.2l-3.2 3.2V12h2.7l.9 9h3.2l.9-9H17V8.4L14 5.2V2zm1 8v0H9V9.1l3-3V4h0v2.1l3 3V10z" opacity="0.55"/></svg>`;
+      default:
+        return '';
+    }
+  }
+
   function artifactsSortLabel(mode) {
     switch (String(mode || 'default')) {
       case 'az': return 'A → Z';
@@ -4933,11 +5263,11 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     const wrap = document.createElement('div');
     wrap.className = 'artifactsControls';
 
-    const sortBtn = document.createElement('button');
-    sortBtn.type = 'button';
-    sortBtn.className = 'btn';
+    const sortBtn = makeTextAction({
+      className: '',
+      text: `Sort: ${artifactsSortLabel(state.artifactsSort)}`,
+    });
     sortBtn.id = 'sortFilesBtn';
-    sortBtn.textContent = `Sort: ${artifactsSortLabel(state.artifactsSort)}`;
 
     const menu = document.createElement('div');
     menu.className = 'artifactsSortMenu hidden';
@@ -5003,6 +5333,209 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     }
   }
 
+  function pinnedKey() {
+    // Scope pins to session + workspace root (so pins don’t bleed across workspaces)
+    const sid = state.activeSessionId || 'no-session';
+    const root = state.workspaceRoot || state.workspaceInfo?.root || 'no-root';
+    return `ursa.ui.pinnedArtifacts:${sid}:${root}`;
+  }
+
+  function loadPinned() {
+    try { return JSON.parse(localStorage.getItem(pinnedKey()) || '[]') || []; }
+    catch { return []; }
+  }
+
+  function savePinned(arr) {
+    localStorage.setItem(pinnedKey(), JSON.stringify(arr || []));
+  }
+
+  function isPinned(relPath) {
+    return loadPinned().includes(relPath);
+  }
+
+  function pinArtifact(relPath) {
+    const cur = loadPinned();
+    if (!cur.includes(relPath)) cur.unshift(relPath);
+    savePinned(cur);
+    renderPinnedArtifacts();
+  }
+
+  function unpinArtifact(relPath) {
+    const cur = loadPinned().filter(p => p !== relPath);
+    savePinned(cur);
+    renderPinnedArtifacts();
+  }
+
+  // Shared button factories to keep all buttons consistent (text + icon).
+  function makeBtn({
+    tag = 'button',
+    className = '',
+    title = '',
+    ariaLabel = '',
+    text = '',
+    html = '',
+    href = null,
+    download = false,
+    onClick = null,
+  } = {}) {
+    const el = document.createElement(tag);
+    el.className = `btn ${className}`.trim();
+
+    if (tag === 'button') el.type = 'button';
+
+    if (html) el.innerHTML = html;
+    else el.textContent = String(text ?? '');
+
+    if (title) el.title = title;
+    if (ariaLabel) el.setAttribute('aria-label', ariaLabel);
+
+    if (tag === 'a') {
+      if (href) el.href = href;
+      if (download) el.setAttribute('download', '');
+      // Avoid parent row click handlers (e.g. openArtifact)
+      el.onclick = (e) => { e.stopPropagation(); if (onClick) onClick(e); };
+    } else if (onClick) {
+      el.onclick = onClick;
+    }
+
+    return el;
+  }
+
+  function makeIconAction({
+    tag = 'button',
+    className = '',
+    title = '',
+    ariaLabel = '',
+    icon = '',
+    href = null,
+    download = false,
+    onClick = null,
+  } = {}) {
+    return makeBtn({
+      tag,
+      className: `iconBtn ${className}`.trim(),
+      title,
+      ariaLabel,
+      html: svgIcon(icon),
+      href,
+      download,
+      onClick,
+    });
+  }
+
+  function makeTextAction({
+    tag = 'button',
+    className = '',
+    title = '',
+    ariaLabel = '',
+    text = '',
+    href = null,
+    download = false,
+    onClick = null,
+  } = {}) {
+    return makeBtn({
+      tag,
+      className: `textBtn ${className}`.trim(),
+      title,
+      ariaLabel,
+      text,
+      href,
+      download,
+      onClick,
+    });
+  }
+
+  function renderPinnedArtifacts() {
+    const el = document.querySelector('#pinnedArtifacts');
+    if (!el) return;
+
+    const pins = loadPinned();
+    if (!pins.length) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+
+    el.classList.remove('hidden');
+
+    // Map pinned paths back to current file objects if present
+    const filesByPath = new Map((state.workspaceFiles || []).map(f => [f.rel_path, f]));
+    const pinnedFiles = pins.map(p => filesByPath.get(p) || ({ rel_path: p }));
+
+    el.innerHTML = '';
+
+    const hdr = document.createElement('div');
+    hdr.className = 'pinnedHdr';
+    hdr.innerHTML = `<div><b>Pinned artifacts</b> <span class="muted">(${pins.length})</span></div>`;
+
+    const clearBtn = makeTextAction({
+      text: 'Clear',
+      onClick: () => { savePinned([]); renderPinnedArtifacts(); },
+    });
+    hdr.appendChild(clearBtn);
+
+    el.appendChild(hdr);
+
+    const list = document.createElement('div');
+    list.className = 'pinnedList';
+
+    for (const f of pinnedFiles) {
+      const row = document.createElement('div');
+      row.className = 'pinnedRow';
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pinnedItemBtn';
+      btn.onclick = () => openArtifact(f);
+
+      const nm = document.createElement('div');
+      nm.className = 'pinnedName';
+      nm.textContent = f.rel_path;
+      btn.appendChild(nm);
+
+      const ts = (typeof formatArtifactMtime === 'function') ? formatArtifactMtime(f) : '';
+      if (ts) {
+        const meta = document.createElement('div');
+        meta.className = 'muted';
+        meta.style.marginTop = '4px';
+        meta.style.fontSize = '11px';
+        meta.textContent = `Modified: ${ts}`;
+        btn.appendChild(meta);
+      }
+
+      const actions = document.createElement('div');
+      actions.className = 'pinnedActions';
+
+      const dl = makeIconAction({
+        tag: 'a',
+        className: 'fileAction',
+        icon: 'download',
+        title: 'Download',
+        ariaLabel: 'Download',
+        href: `/sessions/${encodeURIComponent(state.activeSessionId)}/workspace/file?path=${encodeURIComponent(f.rel_path)}&disposition=attachment`,
+        download: true,
+      });
+
+      const unp = makeIconAction({
+        tag: 'button',
+        className: 'fileAction',
+        icon: 'pinOff',
+        title: 'Unpin',
+        ariaLabel: 'Unpin',
+        onClick: (e) => { e.stopPropagation(); unpinArtifact(f.rel_path); },
+      });
+
+      actions.appendChild(dl);
+      actions.appendChild(unp);
+
+      row.appendChild(btn);
+      row.appendChild(actions);
+      list.appendChild(row);
+    }
+
+    el.appendChild(list);
+  }
+
   function renderWorkspace(files) {
     const list = $('#workspaceFiles');
     const hint = $('#workspaceHint');
@@ -5040,15 +5573,40 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
       btn.appendChild(name);
       if (ts) btn.appendChild(meta);
 
-      const dl = document.createElement('a');
-      dl.className = 'fileDl';
-      dl.textContent = 'Download';
-      dl.href = `/sessions/${encodeURIComponent(state.activeSessionId)}/workspace/file?path=${encodeURIComponent(f.rel_path)}&disposition=attachment`;
-      dl.setAttribute('download', '');
-      dl.onclick = (e) => { e.stopPropagation(); };
+      const dl = makeIconAction({
+        tag: 'a',
+        className: 'fileDl fileAction',
+        icon: 'download',
+        title: 'Download',
+        ariaLabel: 'Download',
+        href: `/sessions/${encodeURIComponent(state.activeSessionId)}/workspace/file?path=${encodeURIComponent(f.rel_path)}&disposition=attachment`,
+        download: true,
+      });
+
+      const pinBtn = makeIconAction({
+        tag: 'button',
+        className: 'filePin fileAction',
+        icon: 'pin',
+        title: 'Pin',
+        ariaLabel: 'Pin',
+      });
+      const updatePinBtn = () => {
+        const pinned = isPinned(f.rel_path);
+        pinBtn.innerHTML = pinned ? svgIcon('pinOff') : svgIcon('pin');
+        pinBtn.title = pinned ? 'Unpin' : 'Pin';
+        pinBtn.setAttribute('aria-label', pinned ? 'Unpin' : 'Pin');
+      };
+      updatePinBtn();
+      pinBtn.onclick = (e) => {
+        e.stopPropagation();
+        if (isPinned(f.rel_path)) unpinArtifact(f.rel_path);
+        else pinArtifact(f.rel_path);
+        updatePinBtn();
+      };
 
       row.appendChild(btn);
       row.appendChild(dl);
+      row.appendChild(pinBtn);
       list.appendChild(row);
     }
 
@@ -5063,6 +5621,7 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     if (!state.activeSessionId) {
       state.workspaceInfo = null;
       renderWorkspace([]);
+      renderPinnedArtifacts();
       return;
     }
     try {
@@ -5070,6 +5629,7 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
       state.workspaceInfo = res;
       state.workspaceFiles = res.files || [];
       renderWorkspace(getArtifactsSorted(state.workspaceFiles));
+      renderPinnedArtifacts();
     } catch (e) {
       const list = $('#workspaceFiles');
       if (list) list.innerHTML = `<div class="muted">Failed to load workspace: ${escHtml(e.message)}</div>`;
@@ -6246,6 +6806,9 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     const tArt = $('#toggleArtifactsBtn');
     if (tArt) tArt.onclick = () => { state.showArtifacts = !state.showArtifacts; applyPanelVisibility(); };
 
+    const exportBtn = $('#exportSessionBtn');
+    if (exportBtn) exportBtn.onclick = exportActiveSession;
+
     const refreshWelcome = $('#refreshWelcomeTasksBtn');
     if (refreshWelcome) refreshWelcome.onclick = rotateWelcomeTasks;
     const startBlank = $('#startBlankChatBtn');
@@ -6332,8 +6895,28 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
 
     }
 
-    $('#refreshFilesBtn').onclick = async () => { await refreshWorkspace(); };
-    $('#setWorkspaceBtn').onclick = async () => { await chooseWorkspaceFolder(); };
+    // Normalize workspace control buttons (Refresh/Upload/etc) through shared templates.
+    const refreshBtn = $('#refreshFilesBtn');
+    if (refreshBtn) {
+      const repl = makeTextAction({ text: refreshBtn.textContent || 'Refresh', onClick: async () => { await refreshWorkspace(); } });
+      repl.id = refreshBtn.id;
+      refreshBtn.replaceWith(repl);
+    }
+
+    const setWsBtn = $('#setWorkspaceBtn');
+    if (setWsBtn) {
+      const repl = makeTextAction({ text: setWsBtn.textContent || 'Set workspace', onClick: async () => { await chooseWorkspaceFolder(); } });
+      repl.id = setWsBtn.id;
+      setWsBtn.replaceWith(repl);
+    }
+
+    const uploadBtn0 = $('#uploadFilesBtn');
+    if (uploadBtn0) {
+      const repl = makeTextAction({ text: uploadBtn0.textContent || 'Upload' });
+      repl.id = uploadBtn0.id;
+      uploadBtn0.replaceWith(repl);
+    }
+
     renderArtifactsSortButton();
 
     // Upload files into the active session workspace
@@ -6530,7 +7113,9 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
 :root[data-theme="dark"] .histItem { background: #1f242b; color: var(--text); border-color: var(--border); }
 :root[data-theme="dark"] .sessActBtn { background: #1f242b; color: var(--text); border-color: var(--border); }
 :root[data-theme="dark"] .fileItem { background: #1f242b; color: var(--text); border-color: var(--border); }
-:root[data-theme="dark"] .fileDl { background: #1f242b; color: #8ab4ff; border-color: var(--border); }
+:root[data-theme="dark"] .fileDl { background: #1f242b; color: #8ab4ff; border-color: var(--border); border-radius: 10px; text-decoration:none; }
+:root[data-theme="dark"] .fileRow .fileDl,
+:root[data-theme="dark"] .pinnedActions .fileDl { padding: 0; min-width: 0; min-height: 0; }
 :root[data-theme="dark"] .messages { background: #171b20; border-color: var(--border); }
 :root[data-theme="dark"] .bubble { background: #252b33; color: var(--text); }
 :root[data-theme="dark"] .bubble.user { background: #1d3557; color: #eef4ff; }
@@ -6545,6 +7130,7 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
 :root[data-theme="dark"] .settingsNavBtn.active { color: #eef4ff; }
 :root {
   --bg: #ffffff;
+  --icon-rail: 38px; /* match Sessions gear button width */
   --panel: rgba(250, 250, 250, 0.92);
   --panelSolid: #fafafa;
   --border: #e2e2e2;
@@ -6779,6 +7365,31 @@ body::before {
 .btn.primary { background: #0b57d0; border-color: #0b57d0; color: #fff; }
 .btn.danger { border-color: #cc3a3a; color: #cc3a3a; }
 
+/* Button templates: keep all buttons (text + icon) visually consistent. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  line-height: 1.1;
+  user-select: none;
+}
+
+/* Icon-only buttons/links */
+.iconBtn {
+  padding: 8px;
+  min-width: 34px;
+  min-height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+.iconBtn .icon { display:block; }
+
+/* Text buttons (explicit hook for future variations; currently inherits .btn) */
+.textBtn { }
+
 /* Dropdown menu (used by Sessions -> New) */
 .dropdown { position: relative; display: inline-block; }
 .dropdownMenu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 120; min-width: 260px; max-width: min(360px, 92vw); max-height: min(420px, 70vh); overflow: auto; padding: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--panelSolid); box-shadow: 0 14px 40px rgba(0,0,0,0.16); }
@@ -6815,7 +7426,7 @@ body::before {
 .sessionRow .sessActBtn { flex: 0 0 auto; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border); background: #fff; cursor: pointer; font-size: 14px; }
 .sessionRow .sessActBtn:hover { border-color: #bbb; }
 .sessionMenuWrap { position: relative; flex: 0 0 auto; display: flex; align-items: stretch; }
-.sessionMenuWrap .gear { min-width: 38px; }
+.sessionMenuWrap .gear { min-width: var(--icon-rail); }
 .sessionMenu { display: none; position: absolute; right: 0; top: calc(100% + 6px); z-index: 80; min-width: 230px; padding: 8px; border: 1px solid var(--border); border-radius: 12px; background: var(--panel); box-shadow: 0 14px 40px rgba(0,0,0,0.16); }
 .sessionMenu.open { display: block; }
 .sessionMenuInfo { padding: 8px 9px 10px; margin-bottom: 5px; border-bottom: 1px solid var(--border); color: var(--muted); font-size: 12px; line-height: 1.35; word-break: break-word; }
@@ -6959,12 +7570,117 @@ textarea { width: 100%; min-height: 90px; resize: vertical; padding: 10px; borde
 }
 .fileMeta { margin-top: 4px; font-family: var(--sans); font-size: 11px; }
 
-.fileDl { flex: 0 0 auto; display:inline-flex; align-items:center; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px; background: #fff; color: #0b57d0; text-decoration: none; font-family: var(--mono); font-size: 12px; }
+/* Standard icon action buttons used in file lists (workspace + pinned). */
+.fileAction { flex: 0 0 auto; }
+
+/* Make file action icons match row height while keeping a narrow fixed width. */
+.fileRow .fileAction,
+.pinnedActions .fileAction {
+  align-self: stretch;
+  width: var(--icon-rail);
+  padding: 0;
+  margin: 0;
+  flex: 0 0 var(--icon-rail);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  box-sizing: border-box;
+}
+.fileRow .fileAction svg,
+.pinnedActions .fileAction svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Keep download as a link, but don't let .fileDl override sizing (esp. dark theme). */
+.fileRow .fileDl,
+.pinnedActions .fileDl {
+  min-width: 0;
+  min-height: 0;
+  text-decoration: none;
+}
+
 .fileDl:hover { border-color: #bbb; }
 
-#filesDetails { flex: 0 0 auto; }
+.pinnedArtifactsPanel {
+  margin-top: 10px;
+  border: 1px solid var(--border);
+  background: var(--panelSolid);
+  border-radius: 12px;
+  padding: 10px;
+  max-height: 24vh;
+  overflow: auto;
+}
+.pinnedArtifactsPanel.hidden { display: none; }
+.pinnedHdr {
+  display:flex;
+  align-items:center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.pinnedList { display:flex; flex-direction: column; gap: 8px; }
+.pinnedRow { display:flex; gap: 8px; align-items: stretch; }
+
+/* Make pinned rows use the same button styling as the main artifacts list */
+.pinnedItemBtn{
+  flex:1 1 auto;
+  text-align:left;
+  border:1px solid var(--border);
+  background:#fff;
+  padding:8px 10px;
+  border-radius:10px;
+  cursor:pointer;
+  font-family:var(--mono);
+  font-size:12px;
+}
+
+.pinnedName{
+  white-space:normal;
+  overflow-wrap:anywhere;
+  word-break:break-word;
+  line-height:1.25;
+}
+
+.pinnedActions{ display:flex; gap:8px; align-items:stretch; }
+
+/* --- Right panel vertical layout contract (prevents overlap + enables resizing) --- */
+
+/* The <details> itself becomes the resizable “pane”. */
+#filesDetails {
+  flex: 0 0 auto;          /* height is controlled by splitter (explicit px) */
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;        /* IMPORTANT: clips the list when resized smaller */
+}
+
 #workspacePath { max-width: 100%; overflow-wrap: anywhere; }
-#workspaceFiles { max-height: 32vh; overflow:auto; padding-right: 4px; }
+
+/* The actual list scrolls inside the details pane. */
+#workspaceFiles {
+  flex: 1 1 auto;
+  min-height: 0;           /* IMPORTANT in flex containers */
+  overflow: auto;
+  padding-right: 4px;
+  /* removed max-height: 32vh; it breaks resizing */
+}
+
+/* Pinned artifacts stays above preview, scrolls internally, never overlaps. */
+#pinnedArtifacts {
+  flex: 0 0 auto;
+}
+
+/* Preview consumes remaining space below pins, and clips its contents. */
+.previewPanel {
+  flex: 1 1 auto;
+  min-height: 0;           /* IMPORTANT: allow shrinking instead of overflow */
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;        /* IMPORTANT: prevents iframe/text from overlapping */
+}
 
 .artifactsControls { position: relative; display: inline-flex; gap: 8px; align-items: center; }
 .artifactsSortMenu {
@@ -6995,9 +7711,9 @@ textarea { width: 100%; min-height: 90px; resize: vertical; padding: 10px; borde
   background: rgba(11,87,208,0.08);
 }
 
-iframe { width: 100%; flex: 1 1 auto; min-height: 320px; border: 1px solid var(--border); border-radius: 12px; background:#fff; }
+iframe { width: 100%; flex: 1 1 auto; min-height: 0; border: 1px solid var(--border); border-radius: 12px; background:#fff; }
 
-.artifactText { border: 1px solid var(--border); border-radius: 12px; padding: 10px; background: #fff; flex: 1 1 auto; min-height: 320px; overflow:auto; }
+.artifactText { border: 1px solid var(--border); border-radius: 12px; padding: 10px; background: #fff; flex: 1 1 auto; min-height: 0; overflow:auto; }
 pre.plain { margin:0; white-space: pre; overflow:auto; font-family: var(--mono); font-size: 12px; }
 
 /* Markdown styling */
@@ -7696,6 +8412,7 @@ textarea.input { width: 100%; box-sizing: border-box; resize: vertical; }
         <div class="muted small" id="activeSessionMeta"></div>
       </div>
       <div class="row" style="justify-content:flex-end">
+        <button class="btn" id="exportSessionBtn" type="button" title="Export this session transcript">Export</button>
         <button class="btn danger" id="cancelRunBtn" type="button" style="display:none">Cancel run</button>
       </div>
     </div>
@@ -7775,8 +8492,16 @@ textarea.input { width: 100%; box-sizing: border-box; resize: vertical; }
       <summary class="muted">Files</summary>
       <div id="workspaceFiles" style="margin-top:10px"></div>
     </details>
-    <div class="artifactText" id="artifactTextPreview" style="display:none"></div>
-    <iframe id="previewFrame" src="about:blank" referrerpolicy="no-referrer"></iframe>
+
+    <div class="hsplitter" id="artifactsPinnedSplitter" title="Drag to resize"></div>
+
+    <div id="pinnedArtifacts" class="pinnedArtifactsPanel hidden"></div>
+
+    <!-- Preview content should not overlap pinned artifacts; keep it in the normal flow below pins. -->
+    <div class="previewPanel" id="artifactPreview">
+      <div class="artifactText" id="artifactTextPreview" style="display:none"></div>
+      <iframe id="previewFrame" src="about:blank" referrerpolicy="no-referrer"></iframe>
+    </div>
   </div>
 </div>
 
@@ -7812,6 +8537,45 @@ textarea.input { width: 100%; box-sizing: border-box; resize: vertical; }
         </div>
       </div>
       <div class="workspaceChoiceError small" id="workspaceChoiceError" role="alert"></div>
+    </div>
+  </div>
+</div>
+
+
+<div class="modal" id="exportSessionModal" aria-hidden="true">
+  <div class="backdrop" id="exportSessionBackdrop"></div>
+  <div class="modalCard smallModalCard" role="dialog" aria-modal="true" aria-labelledby="exportSessionTitle">
+    <div class="topbar">
+      <div>
+        <div class="title" id="exportSessionTitle">Export session</div>
+        <div class="muted small">Save this session transcript as a JSON file in the session workspace.</div>
+      </div>
+      <button class="btn" id="closeExportSessionBtn" type="button">Cancel</button>
+    </div>
+
+    <div class="workspaceChoiceBody">
+      <div class="workspaceChoiceSection">
+        <div class="sectionHead">File name</div>
+        <div class="muted small">Defaults to <code>saved_session_&lt;timestamp&gt;</code>. The file extension <code>.json</code> is added automatically.</div>
+        <div class="workspaceChoiceInputRow">
+          <input class="input" id="exportSessionNameInput" placeholder="saved_session_20250101_120000" autocomplete="off" />
+        </div>
+      </div>
+
+      <div class="workspaceChoiceSection">
+        <div class="sectionHead">Folder (within session workspace)</div>
+        <div class="muted small">Workspace root: <code id="exportSessionWorkspacePath" style="white-space:normal; overflow-wrap:anywhere"></code></div>
+        <div class="muted small">Leave blank to export to the workspace root.</div>
+        <div class="workspaceChoiceInputRow">
+          <input class="input" id="exportSessionPathInput" placeholder="(workspace root)" autocomplete="off" />
+        </div>
+      </div>
+
+      <div class="workspaceChoiceError small" id="exportSessionError" role="alert"></div>
+
+      <div class="row" style="justify-content:flex-end; gap: 10px">
+        <button class="btn" id="exportSessionDoBtn" type="button">Export</button>
+      </div>
     </div>
   </div>
 </div>
