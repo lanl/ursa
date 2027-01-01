@@ -7098,6 +7098,11 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
 """
 
     DASHBOARD_CSS = r"""
+:root {
+  /* Used to compute scroll-jail heights deterministically. */
+  --topbar-h: 110px;
+}
+
 :root[data-theme="dark"] {
   --bg: #111418;
   --panel: rgba(28, 32, 38, 0.92);
@@ -7157,7 +7162,7 @@ body::before {
 }
 
 .app { display:flex; height: 100vh; width: 100vw; position: relative; z-index: 1; }
-.sidebar, .workspace { overflow:auto; }
+.sidebar { overflow:auto; }
 .main { overflow:hidden; }
 
 .splitter {
@@ -7252,6 +7257,10 @@ body::before {
   display:flex;
   flex-direction:column;
   gap: 10px;
+  /* Critical: allow children to shrink inside this column so #workspaceFiles can overflow+scroll. */
+  min-height: 0;
+  /* Prevent the whole right panel from becoming the scroll container. */
+  overflow: hidden;
 }
 .workspace.hidden { display:none; }
 
@@ -7654,6 +7663,18 @@ textarea { width: 100%; min-height: 90px; resize: vertical; padding: 10px; borde
   flex-direction: column;
   min-height: 0;
   overflow: hidden;        /* IMPORTANT: clips the list when resized smaller */
+  height: 32vh;            /* default height; can be resized */
+}
+
+
+/* In a flex column, <details> needs this so its children can actually shrink
+   and allow scrolling in the list area. */
+#filesDetails > summary {
+  flex: 0 0 auto;
+}
+
+#filesDetails[open] {
+  min-height: 0;
 }
 
 #workspacePath { max-width: 100%; overflow-wrap: anywhere; }
@@ -7662,10 +7683,24 @@ textarea { width: 100%; min-height: 90px; resize: vertical; padding: 10px; borde
 #workspaceFiles {
   flex: 1 1 auto;
   min-height: 0;           /* IMPORTANT in flex containers */
-  overflow: auto;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overflow-x: hidden;
   padding-right: 4px;
-  /* removed max-height: 32vh; it breaks resizing */
+  /* Match the chat window scrolling behavior */
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  /* Hard jail to force this element (not an ancestor) to be the scroll container. */
+  height: calc(32vh - 44px);               /* 32vh minus summary+padding-ish */
+  max-height: calc(100vh - var(--topbar-h) - 260px);
 }
+
+/* Ensure the inline margin-top doesn’t collapse the scroll container.
+   (We add it here so we can remove the inline style safely.) */
+#filesDetails #workspaceFiles { margin-top: 10px; }
+
+/* Match chat window scrolling behavior for the artifacts list */
+:root[data-theme="dark"] #workspaceFiles { background: #171b20; border-color: var(--border); }
 
 /* Pinned artifacts stays above preview, scrolls internally, never overlaps. */
 #pinnedArtifacts {
@@ -8490,7 +8525,7 @@ textarea.input { width: 100%; box-sizing: border-box; resize: vertical; }
 
     <details class="section" id="filesDetails" open>
       <summary class="muted">Files</summary>
-      <div id="workspaceFiles" style="margin-top:10px"></div>
+      <div id="workspaceFiles"></div>
     </details>
 
     <div class="hsplitter" id="artifactsPinnedSplitter" title="Drag to resize"></div>
