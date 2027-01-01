@@ -1228,7 +1228,11 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     # ----------------------------
 
     def _default_export_name() -> str:
-        return datetime.now(timezone.utc).strftime("saved_session_%Y%m%d_%H%M%S")
+        # Use the server's local timezone (aware datetime) so filenames match
+        # the operator's expectations when running the dashboard locally.
+        # Note: if you're running in a container configured for UTC, this will
+        # still be UTC unless you set TZ for the container.
+        return datetime.now().astimezone().strftime("saved_session_%Y%m%d_%H%M%S")
 
     def _export_session_transcript(
         session_id: str,
@@ -1252,7 +1256,8 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
         sess = session_read_session(rm.dashboard_root, session_id)
         msgs = session_read_messages(rm.dashboard_root, session_id, limit=limit)
         payload = {
-            "exported_at": datetime.now(timezone.utc).isoformat(),
+            # Use local timezone (aware) for human-facing timestamps.
+            "exported_at": datetime.now().astimezone().isoformat(),
             "session": sess,
             "messages": msgs,
         }
@@ -2058,7 +2063,9 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
         # Accept "...Z" or explicit offsets.
         if ts.endswith("Z"):
             ts = ts[:-1] + "+00:00"
-        return datetime.fromisoformat(ts).astimezone(timezone.utc)
+        # Convert to the server's local timezone (tz-aware). Note: true *client* timezone
+        # can't be inferred reliably server-side without explicit client input.
+        return datetime.fromisoformat(ts).astimezone()
 
     @app.get("/workspace/runs", dependencies=[Depends(require_auth)])
     async def list_workspace_by_run(
@@ -2889,7 +2896,7 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
     ) -> int:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(
-            dest.name + f".tmp_upload_{datetime.now(timezone.utc).timestamp()}"
+            dest.name + f".tmp_upload_{datetime.now().astimezone().timestamp()}"
         )
 
         total = 0
@@ -4424,10 +4431,10 @@ def create_app(*, credential_store: CredentialStore | None = None) -> FastAPI:
   }
 
   function defaultExportName() {
-    // saved_session_YYYYMMDD_HHMMSS (UTC-ish from browser clock)
+    // saved_session_YYYYMMDD_HHMMSS (local timezone)
     const d = new Date();
     const pad = (n) => String(n).padStart(2, '0');
-    return `saved_session_${d.getUTCFullYear()}${pad(d.getUTCMonth()+1)}${pad(d.getUTCDate())}_${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}`;
+    return `saved_session_${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
   }
 
   function openExportSessionDialog() {
