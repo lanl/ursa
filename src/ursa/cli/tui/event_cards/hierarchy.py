@@ -234,7 +234,7 @@ class AgentToolCard(ToolEventCard):
             self._render_card()
 
     def _render_card(self) -> None:
-        if not self.is_mounted:
+        if not self.is_mounted or not self.display:
             return
         self.query_one(".agent-tool-state", Static).update(
             "✗"

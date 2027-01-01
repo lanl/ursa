@@ -104,10 +104,8 @@ def test_windows_sandbox_runs_one_shot_commands(tmp_path, monkeypatch, network):
             "commandLine": 'cmd.exe /d /s /c "echo hello"',
         }
         assert str(extra.resolve()) in config["filesystem"]["readwritePaths"]
-        if network == "0":
-            assert config["network"]["egress"]["default"] == "deny"
-        else:
-            assert "network" not in config
+        expected = "deny" if network == "0" else "allow"
+        assert config["network"]["egress"]["default"] == expected
         return CompletedProcess(args, 0, "hello", "")
 
     monkeypatch.setattr("ursa.sandbox.win.subprocess.run", run)
