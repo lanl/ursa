@@ -1,9 +1,10 @@
 import asyncio
 import json
 import logging
+import threading
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Annotated, TypedDict
+from typing import Annotated, Any, TypedDict
 
 import pytest
 from langchain_core.callbacks import AsyncCallbackHandler
@@ -395,6 +396,113 @@ def test_base_agent_metrics_and_pricing(
     assert pytest.approx(cd["input_cost"], rel=1e-9, abs=1e-9) == 0.000008
     assert pytest.approx(cd["output_cost"], rel=1e-9, abs=1e-9) == 0.000040
     assert pytest.approx(cd["total_cost"], rel=1e-9, abs=1e-9) == 0.000048
+
+
+class BarrierModel(TinyCountingModel):
+    barrier: Any
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        self.barrier.wait(timeout=10)
+        return super()._generate(messages, stop, run_manager, **kwargs)
+
+
+async def test_concurrent_agents_each_record_their_own_run(
+    tmp_path: Path, monkeypatch, pricing_file: Path
+):
+    monkeypatch.setenv("URSA_PRICING_JSON", str(pricing_file))
+    barrier = threading.Barrier(2)
+    first, second = (
+        Agent(
+            llm=BarrierModel(barrier=barrier),
+            enable_metrics=True,
+            workspace=tmp_path / name,
+        )
+        for name in ("first", "second")
+    )
+
+    await asyncio.gather(first.ainvoke("hi"), second.ainvoke("hi"))
+
+    for agent in (first, second):
+        files = list(Path(agent.telemetry.output_dir).glob("*.json"))
+        assert len(files) == 1, f"{agent.telemetry.output_dir}: {files}"
+        payload = json.loads(files[0].read_text(encoding="utf-8"))
+        assert len(payload["llm_events"]) == 1
+        assert payload["costs"]["total_usd"] == pytest.approx(0.000048)
+
+
+def test_interleaved_streams_leave_later_runs_top_level(
+    tmp_path: Path, monkeypatch, pricing_file: Path
+):
+    monkeypatch.setenv("URSA_PRICING_JSON", str(pricing_file))
+    first, second, third = (
+        Agent(
+            llm=TinyCountingModel(),
+            enable_metrics=True,
+            workspace=tmp_path / name,
+        )
+        for name in ("first", "second", "third")
+    )
+
+    a, b = first.stream("hi"), second.stream("hi")
+    next(a)
+    next(b)
+    a.close()
+    b.close()
+    third.invoke("hi")
+
+    for agent in (first, second, third):
+        files = list(Path(agent.telemetry.output_dir).glob("*.json"))
+        assert len(files) == 1, f"{agent.telemetry.output_dir}: {files}"
+
+
+def test_exhausted_stream_records_one_run(
+    tmp_path: Path, monkeypatch, pricing_file: Path
+):
+    monkeypatch.setenv("URSA_PRICING_JSON", str(pricing_file))
+    agent = Agent(
+        llm=TinyCountingModel(), enable_metrics=True, workspace=tmp_path
+    )
+
+    assert list(agent.stream("hi"))
+    agent.invoke("hi")
+
+    files = list(Path(agent.telemetry.output_dir).glob("*.json"))
+    assert len(files) == 2, files
+    for f in files:
+        payload = json.loads(f.read_text(encoding="utf-8"))
+        assert len(payload["llm_events"]) == 1
+
+
+class StreamingParent(Agent):
+    def __init__(self, *args, child, **kwargs):
+        self.child = child
+        super().__init__(*args, **kwargs)
+
+    def _run_impl(self, state: SpecState):
+        list(self.child.stream("sub task"))
+        return super()._run_impl(state)
+
+
+def test_nested_stream_folds_into_parent_run(
+    tmp_path: Path, monkeypatch, pricing_file: Path
+):
+    monkeypatch.setenv("URSA_PRICING_JSON", str(pricing_file))
+    child = Agent(
+        llm=TinyCountingModel(),
+        enable_metrics=True,
+        workspace=tmp_path / "child",
+    )
+    parent = StreamingParent(
+        llm=TinyCountingModel(),
+        child=child,
+        enable_metrics=True,
+        workspace=tmp_path / "parent",
+    )
+
+    parent.invoke("hi")
+
+    assert not list(Path(child.telemetry.output_dir).glob("*.json"))
+    assert len(list(Path(parent.telemetry.output_dir).glob("*.json"))) == 1
 
 
 def test_metrics_toggle_off(tmpdir: Path, monkeypatch, pricing_file: Path):

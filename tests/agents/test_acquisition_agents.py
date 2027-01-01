@@ -8,11 +8,21 @@ import ursa.agents.acquisition_agents as acquisition_module
 from ursa.agents.acquisition_agents import BaseAcquisitionAgent
 
 
+async def wait_for_overlap(event, active, target):
+    # Timer-based overlap is flaky on Windows' ~15 ms clock; hold the first
+    # calls until `target` are in flight together.
+    if active >= target:
+        event.set()
+    await asyncio.wait_for(event.wait(), timeout=5)
+
+
 class FakeAcquisitionAgent(BaseAcquisitionAgent):
-    def __init__(self, *args, hits=None, **kwargs):
+    def __init__(self, *args, hits=None, overlap=None, **kwargs):
         self.hits = list(hits or [])
         self.active = 0
         self.maximum_active = 0
+        self.overlap = overlap
+        self.overlapping = asyncio.Event()
         super().__init__(*args, **kwargs)
 
     def _search(self, query):
@@ -28,6 +38,10 @@ class FakeAcquisitionAgent(BaseAcquisitionAgent):
         self.active += 1
         self.maximum_active = max(self.maximum_active, self.active)
         try:
+            if self.overlap:
+                await wait_for_overlap(
+                    self.overlapping, self.active, self.overlap
+                )
             await asyncio.sleep(hit.get("delay", 0))
             if error := hit.get("error"):
                 raise RuntimeError(error)
@@ -66,6 +80,7 @@ async def test_langgraph_fan_out_is_bounded_ordered_and_failure_isolated(
         hits=hits,
         summarize=False,
         num_threads=2,
+        overlap=2,
         workspace=tmp_path,
     )
 
@@ -134,6 +149,7 @@ async def test_langgraph_map_reduce_preserves_source_order(
     active = 0
     maximum_active = 0
     aggregate_input = None
+    overlapping = asyncio.Event()
 
     class FakeChain:
         def __or__(self, _other):
@@ -145,6 +161,7 @@ async def test_langgraph_map_reduce_preserves_source_order(
                 active += 1
                 maximum_active = max(maximum_active, active)
                 try:
+                    await wait_for_overlap(overlapping, active, 2)
                     text = values["retrieved_content"]
                     await asyncio.sleep(
                         {"alpha": 0.03, "beta": 0.01, "gamma": 0}[text]
